@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="Layer_1" data-name="Layer 1" xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 50 50">
+  <path d="M3.12,15.98v12.04c0,.62.59,1.32,1.28,1.32h27.05c-.49.87-.79,1.41-1.1,2.53l-25.95.02c-2.09,0-3.79-1.57-3.79-3.68l-.02-12.2c0-2.33,1.77-3.87,4.05-3.87h39.42c2.15,0,3.67,1.82,3.66,3.85v6.96c-1.16.24-1.64.46-2.51.98l-.02-7.7c0-.85-.41-1.52-1.38-1.52H4.45c-.71,0-1.32.63-1.32,1.27Z" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+  <path d="M33,33.31c-.58-.58-.33-1.72.17-2.19.41-.39,1.47-.74,2.05-.18l3.23,3.12,7.78-8.14c.68-.71,1.61-.84,2.34-.36s1.08,1.64.38,2.36l-9.2,9.56c-.74.77-1.87.7-2.56.01l-4.19-4.19Z" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+  <circle cx="19.64" cy="22.02" r="2.79" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+  <circle cx="10.6" cy="22.01" r="2.79" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+  <circle cx="37.69" cy="22.01" r="2.79" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+  <circle cx="28.6" cy="22.01" r="2.78" fill="#fff" stroke="#fff" stroke-miterlimit="10" stroke-width=".5"/>
+</svg>

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>RELY - Modern Security Ecosystem</title>
+<!-- Material Symbols Outlined -->
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<!-- Plus Jakarta Sans Font -->
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<!-- Tailwind CSS v3 -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-surface": "#e5e1e4",
+            "error-container": "#93000a",
+            "surface-dim": "#131315",
+            "primary": "#ffb4a6",
+            "on-secondary-container": "#b6b4b7",
+            "surface-container-lowest": "#0e0e10",
+            "surface-variant": "#353437",
+            "surface": "#131315",
+            "surface-tint": "#ffb4a6",
+            "secondary-fixed": "#e4e2e4",
+            "on-tertiary-fixed": "#400200",
+            "background": "#131315",
+            "inverse-primary": "#bd1400",
+            "secondary-container": "#474649",
+            "outline-variant": "#5f3f39",
+            "on-background": "#e5e1e4",
+            "outline": "#b0877f",
+            "on-secondary-fixed-variant": "#474649",
+            "tertiary": "#ffb4a7",
+            "surface-container": "#201f21",
+            "on-error": "#690005",
+            "on-primary": "#660600",
+            "secondary-fixed-dim": "#c8c6c8",
+            "on-tertiary-container": "#5a0400",
+            "surface-bright": "#39393b",
+            "surface-container-highest": "#353437",
+            "on-primary-fixed-variant": "#900d00",
+            "on-secondary-fixed": "#1b1b1d",
+            "surface-container-high": "#2a2a2c",
+            "on-tertiary": "#670500",
+            "on-primary-container": "#5a0500",
+            "on-surface-variant": "#eabcb3",
+            "primary-fixed": "#ffdad4",
+            "primary-container": "#ff553b",
+            "secondary": "#c8c6c8",
+            "tertiary-container": "#fd583f",
+            "tertiary-fixed": "#ffdad4",
+            "inverse-on-surface": "#303032",
+            "on-tertiary-fixed-variant": "#910b00",
+            "primary-fixed-dim": "#ffb4a6",
+            "tertiary-fixed-dim": "#ffb4a7",
+            "surface-container-low": "#1b1b1d",
+            "error": "#ffb4ab",
+            "on-error-container": "#ffdad6",
+            "inverse-surface": "#e5e1e4",
+            "on-primary-fixed": "#400200",
+            "on-secondary": "#303032"
+          },
+          "borderRadius": {
+            "DEFAULT": "1rem",
+            "lg": "2rem",
+            "xl": "3rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-md": "1rem",
+            "space-sm": "0.5rem",
+            "margin": "1.25rem",
+            "margin-tablet": "2rem",
+            "gutter": "1rem",
+            "margin-desktop": "3rem",
+            "space-xs": "0.25rem",
+            "gutter-desktop": "1.5rem",
+            "space-xl": "2.5rem",
+            "space-lg": "1.5rem",
+            "gutter-tablet": "1.25rem"
+          },
+          "fontFamily": {
+            "headline-sm": ["Plus Jakarta Sans"],
+            "body-lg": ["Plus Jakarta Sans"],
+            "headline-md": ["Plus Jakarta Sans"],
+            "body-md": ["Plus Jakarta Sans"],
+            "label-lg": ["Plus Jakarta Sans"],
+            "label-md": ["Plus Jakarta Sans"],
+            "display-lg": ["Plus Jakarta Sans"],
+            "headline-lg": ["Plus Jakarta Sans"],
+            "label-sm": ["Plus Jakarta Sans"],
+            "headline-lg-mobile": ["Plus Jakarta Sans"]
+          },
+          "fontSize": {
+            "headline-sm": ["18px", { "lineHeight": "24px", "fontWeight": "600" }],
+            "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+            "headline-md": ["22px", { "lineHeight": "28px", "letterSpacing": "-0.01em", "fontWeight": "700" }],
+            "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+            "label-lg": ["14px", { "lineHeight": "20px", "letterSpacing": "0.06em", "fontWeight": "700" }],
+            "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.04em", "fontWeight": "600" }],
+            "display-lg": ["40px", { "lineHeight": "48px", "letterSpacing": "-0.03em", "fontWeight": "800" }],
+            "headline-lg": ["32px", { "lineHeight": "40px", "letterSpacing": "-0.02em", "fontWeight": "700" }],
+            "label-sm": ["10px", { "lineHeight": "14px", "letterSpacing": "0.08em", "fontWeight": "700" }],
+            "headline-lg-mobile": ["26px", { "lineHeight": "34px", "letterSpacing": "-0.02em", "fontWeight": "700" }]
+          }
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-[#101012] text-on-surface antialiased font-body-md text-body-md min-h-screen overflow-x-hidden selection:bg-primary-container selection:text-white">
+<!-- WRAPPER DEVICE CANVAS -->
+<div class="relative w-full max-w-[440px] mx-auto min-h-screen bg-[#111113] overflow-hidden flex flex-col justify-between border-x border-[#202024]">
+<!-- BACKGROUND HOMEPAGE SCREEN (Dimmed/Covered Under Overlay) -->
+<div aria-hidden="true" class="w-full flex-1 flex flex-col pointer-events-none select-none filter brightness-50 contrast-125" id="homepage-canvas">
+<!-- TopAppBar (From Shared Component JSON) -->
+<header class="w-full flex justify-between items-center px-margin h-16 bg-surface border-b border-surface-variant/30">
+<div class="flex items-center gap-3">
+<div class="relative w-8 h-8 rounded-full bg-surface-container-high border border-outline-variant/30 flex items-center justify-center">
+<span class="material-symbols-outlined text-sm text-primary">person</span>
+<span class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-primary-container border-2 border-[#111113]"></span>
+</div>
+<span class="font-headline-md text-headline-md font-extrabold tracking-tight text-on-surface">RELY</span>
+</div>
+<button class="w-10 h-10 flex items-center justify-center text-on-surface">
+<span class="material-symbols-outlined text-2xl">menu</span>
+</button>
+</header>
+<!-- Background Homepage Content (Bento Overview) -->
+<main class="p-margin space-y-space-md">
+<!-- Hero Statement matching screenshot -->
+<div class="pt-4 pb-2">
+<p class="font-label-md text-label-md text-secondary">ACTIVE PROTOCOL</p>
+<h1 class="font-headline-lg-mobile text-headline-lg-mobile text-white tracking-tight">Welcome, User!</h1>
+</div>
+<!-- Metric Card 1 -->
+<div class="p-5 rounded-lg bg-[#19191D] border border-white/5 space-y-3">
+<div class="flex justify-between items-center">
+<span class="font-label-sm text-label-sm text-[#71717A]">SHIELD INTEGRITY</span>
+<span class="px-2 py-0.5 rounded-full bg-primary-container text-white font-label-sm text-label-sm">LIVE</span>
+</div>
+<div class="font-display-lg text-display-lg text-white font-extrabold">99.8%</div>
+<div class="h-1.5 w-full bg-[#242426] rounded-full overflow-hidden">
+<div class="h-full bg-primary-container w-[92%]"></div>
+</div>
+</div>
+<!-- Asymmetric Action Duo -->
+<div class="grid grid-cols-2 gap-3">
+<div class="p-4 rounded-lg bg-[#19191D] border border-white/5 space-y-2">
+<span class="material-symbols-outlined text-primary-container text-xl">bolt</span>
+<p class="font-label-lg text-label-lg text-white">Instant Sync</p>
+<p class="font-label-sm text-label-sm text-secondary">4ms latency</p>
+</div>
+<div class="p-4 rounded-lg bg-[#19191D] border border-white/5 space-y-2">
+<span class="material-symbols-outlined text-white text-xl">lock</span>
+<p class="font-label-lg text-label-lg text-white">Vault 01</p>
+<p class="font-label-sm text-label-sm text-secondary">Encrypted</p>
+</div>
+</div>
+</main>
+<!-- Floating Action Indicator from Screenshot -->
+<div class="fixed bottom-20 right-6 w-14 h-14 rounded-lg bg-[#242426] border border-white/10 flex items-center justify-center">
+<div class="w-8 h-8 rounded-full border border-dashed border-primary-container animate-spin"></div>
+</div>
+<!-- BottomNavBar from Shared Components JSON (Docked bottom) -->
+<nav class="w-full h-16 bg-surface-container-lowest border-t border-surface-variant/30 flex justify-around items-center px-margin py-space-sm">
+<div class="flex flex-col items-center justify-center text-primary font-bold">
+<span class="material-symbols-outlined text-xl">home</span>
+<span class="font-label-sm text-label-sm">Home</span>
+</div>
+<div class="flex flex-col items-center justify-center text-secondary opacity-70">
+<span class="material-symbols-outlined text-xl">flash_on</span>
+<span class="font-label-sm text-label-sm">Actions</span>
+</div>
+<div class="flex flex-col items-center justify-center text-secondary opacity-70">
+<span class="material-symbols-outlined text-xl">lock</span>
+<span class="font-label-sm text-label-sm">Vault</span>
+</div>
+<div class="flex flex-col items-center justify-center text-secondary opacity-70">
+<span class="material-symbols-outlined text-xl">person</span>
+<span class="font-label-sm text-label-sm">Profile</span>
+</div>
+</nav>
+</div>
+<!-- SOLID SCRIM / BACKDROP (Pure opaque darkened tint with tap-to-close behavior) -->
+<div class="absolute inset-0 bg-[#000000] bg-opacity-75 z-40 transition-opacity duration-200" id="drawer-scrim"></div>
+<!-- SOLID DRAWER PANEL (Strictly 82% width, Pitch Obsidian #111113, Sharp 2px Solid #FF1E00 Right Edge) -->
+<aside aria-label="Navigation Drawer" aria-modal="true" class="fixed inset-y-0 left-0 w-[82%] max-w-[360px] bg-[#111113] border-r-2 border-primary-container z-50 flex flex-col justify-between py-6 px-5 select-none shadow-none" id="navigation-drawer" role="dialog">
+<!-- TOP: Brand Header & User Profile Capsule -->
+<div class="space-y-6">
+<!-- Header Top: Brand with sharp geometric dot & Close button -->
+<div class="flex items-center justify-between pt-1">
+<div class="flex items-center gap-1.5">
+<span class="font-headline-lg-mobile text-headline-lg-mobile font-black tracking-tight text-white">RELY</span>
+<div class="w-2.5 h-2.5 rounded-full bg-primary-container"></div>
+</div>
+<button aria-label="Close Drawer" class="w-9 h-9 rounded-full bg-[#1C1C20] border border-white/10 flex items-center justify-center text-on-surface hover:text-white active:scale-95 transition-transform" id="close-drawer-btn">
+<span class="material-symbols-outlined text-xl">close</span>
+</button>
+</div>
+<!-- User Profile Card (Solid dark graphite #1C1C20 with crisp 1px border) -->
+<div class="p-3.5 rounded-lg bg-[#1C1C20] border border-white/10 flex items-center justify-between">
+<div class="flex items-center gap-3">
+<div class="w-11 h-11 rounded-full bg-[#25252B] border border-white/15 flex items-center justify-center font-bold text-white text-base">
+              AM
+            </div>
+<div>
+<div class="flex items-center gap-2">
+<span class="font-headline-sm text-headline-sm text-white font-bold tracking-tight">Alex Morgan</span>
+</div>
+<p class="font-label-sm text-label-sm text-[#8E8E93] truncate max-w-[130px]">alex.morgan@rely.app</p>
+</div>
+</div>
+<span class="px-2 py-1 rounded bg-primary-container text-white font-label-sm text-label-sm tracking-wider font-extrabold uppercase">PRO</span>
+</div>
+<!-- SECTION SEPARATOR LINE -->
+<div class="h-[1px] w-full bg-[#202024]"></div>
+<!-- Navigation Tab Menu (Using exact items from Shared Components JSON) -->
+<nav aria-label="Primary Navigation" class="space-y-1.5">
+<!-- Tab 1: Dashboard (ACTIVE: Solid #FF1E00 flat color block, zero gradient) -->
+<a class="flex items-center justify-between bg-primary-container text-white font-bold rounded-lg px-4 py-3.5 active:scale-98 transition-transform" href="#dashboard">
+<div class="flex items-center gap-3.5">
+<span class="material-symbols-outlined text-xl" style="font-variation-settings: 'FILL' 1;">dashboard</span>
+<span class="font-label-lg text-label-lg tracking-wide">Dashboard</span>
+</div>
+<div class="w-2 h-2 rounded-full bg-white"></div>
+</a>
+<!-- Tab 2: Activity (INACTIVE) -->
+<a class="flex items-center justify-between text-on-surface rounded-lg px-4 py-3.5 hover:bg-[#1C1C20] active:scale-98 transition-colors" href="#activity">
+<div class="flex items-center gap-3.5">
+<span class="material-symbols-outlined text-xl text-secondary">bolt</span>
+<span class="font-label-lg text-label-lg text-white">Activity</span>
+</div>
+<span class="font-label-sm text-label-sm text-secondary bg-[#1C1C20] px-2 py-0.5 rounded">NEW</span>
+</a>
+<!-- Tab 3: Security (INACTIVE) -->
+<a class="flex items-center justify-between text-on-surface rounded-lg px-4 py-3.5 hover:bg-[#1C1C20] active:scale-98 transition-colors" href="#security">
+<div class="flex items-center gap-3.5">
+<span class="material-symbols-outlined text-xl text-secondary">shield</span>
+<span class="font-label-lg text-label-lg text-white">Security</span>
+</div>
+<div class="w-1.5 h-1.5 rounded-full bg-green-500"></div>
+</a>
+<!-- Tab 4: Support (INACTIVE) -->
+<a class="flex items-center justify-between text-on-surface rounded-lg px-4 py-3.5 hover:bg-[#1C1C20] active:scale-98 transition-colors" href="#support">
+<div class="flex items-center gap-3.5">
+<span class="material-symbols-outlined text-xl text-secondary">help</span>
+<span class="font-label-lg text-label-lg text-white">Support</span>
+</div>
+</a>
+<!-- Tab 5: Settings (INACTIVE) -->
+<a class="flex items-center justify-between text-on-surface rounded-lg px-4 py-3.5 hover:bg-[#1C1C20] active:scale-98 transition-colors" href="#settings">
+<div class="flex items-center gap-3.5">
+<span class="material-symbols-outlined text-xl text-secondary">settings</span>
+<span class="font-label-lg text-label-lg text-white">Settings</span>
+</div>
+</a>
+</nav>
+</div>
+<!-- BOTTOM INTERACTION AREA -->
+<div class="space-y-4 pt-4 border-t border-[#202024]">
+<!-- Security Diagnostic Mini Block -->
+<div class="bg-[#17171A] border border-white/5 p-3 rounded-lg flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<span class="material-symbols-outlined text-primary-container text-lg">lock_clock</span>
+<div class="flex flex-col">
+<span class="font-label-sm text-label-sm text-white font-bold">SESSION ENCRYPTION</span>
+<span class="text-[11px] text-[#8E8E93]">TLS 1.3 / AES-256 GCM</span>
+</div>
+</div>
+<span class="font-label-sm text-label-sm text-primary-container font-mono">OK</span>
+</div>
+<!-- Solid Pill Action Button: SECURE LOCKOUT -->
+<button class="w-full h-[50px] rounded-full border-2 border-primary-container text-white font-label-lg text-label-lg tracking-wider font-extrabold flex items-center justify-center gap-2 hover:bg-primary-container hover:text-white active:scale-98 transition-all">
+<span class="material-symbols-outlined text-lg">power_settings_new</span>
+<span>SECURE LOCKOUT</span>
+</button>
+<!-- System Version Meta -->
+<div class="flex justify-between items-center px-1 text-[11px] text-[#55555C] font-mono">
+<span>RELY v3.4.1</span>
+<span>NODE #092-TX</span>
+</div>
+</div>
+</aside>
+</div>
+<!-- Micro-interactions JavaScript -->
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const scrim = document.getElementById('drawer-scrim');
+      const closeBtn = document.getElementById('close-drawer-btn');
+      const drawer = document.getElementById('navigation-drawer');
+      const homepage = document.getElementById('homepage-canvas');
+
+      const toggleDrawer = () => {
+        const isHidden = drawer.classList.contains('-translate-x-full');
+        if (isHidden) {
+          drawer.classList.remove('-translate-x-full');
+          scrim.classList.remove('opacity-0', 'pointer-events-none');
+          homepage.classList.add('brightness-50');
+        } else {
+          drawer.classList.add('-translate-x-full');
+          scrim.classList.add('opacity-0', 'pointer-events-none');
+          homepage.classList.remove('brightness-50');
+        }
+      };
+
+      // Close events for interactivity preview
+      scrim.addEventListener('click', toggleDrawer);
+      closeBtn.addEventListener('click', toggleDrawer);
+    });
+  </script>
+</body></html>

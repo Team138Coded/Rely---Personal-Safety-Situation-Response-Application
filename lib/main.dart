@@ -1,0 +1,77 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:relyapp/screens/auth/login.dart';
+import 'package:relyapp/screens/auth/signup.dart';
+import 'package:relyapp/screens/home/home.dart';
+import 'package:relyapp/screens/splash/splash.dart';
+import 'package:relyapp/services/checkin_service.dart';
+import 'package:relyapp/utils/env_utils.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+Route<dynamic> _generateRoute(RouteSettings settings) {
+  switch (settings.name) {
+    case '/splash':
+      return MaterialPageRoute<void>(builder: (_) => const SplashScreen());
+    case '/signup':
+      return MaterialPageRoute<void>(builder: (_) => const SignUpScreen());
+    case '/login':
+      return MaterialPageRoute<void>(builder: (_) => const LoginScreen());
+    case '/home':
+      return MaterialPageRoute<void>(builder: (_) => const HomeScreen());
+    default:
+      return MaterialPageRoute<void>(builder: (_) => const SplashScreen());
+  }
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Env.load();
+
+  final supabaseUrl = Env.supabaseUrl;
+  final supabaseAnonKey = Env.supabaseAnonKey;
+  if (supabaseUrl != null &&
+      supabaseUrl.isNotEmpty &&
+      supabaseAnonKey != null &&
+      supabaseAnonKey.isNotEmpty) {
+    try {
+      await Supabase.initialize(
+        url: supabaseUrl,
+        publishableKey: supabaseAnonKey,
+      );
+    } catch (e) {
+      debugPrint('Rely: Supabase initialization failed: $e');
+    }
+  } else {
+    debugPrint(
+      'Rely: Supabase is not configured. Add SUPABASE_URL and '
+      'SUPABASE_ANON_KEY (or VITE_ aliases) to .env.',
+    );
+  }
+
+  await CheckInService.instance.restoreActiveTimer();
+  runApp(const RelyApp());
+}
+
+class RelyApp extends StatelessWidget {
+  const RelyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Rely',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        scaffoldBackgroundColor: const Color(0xFF0A0A0A),
+        textTheme: GoogleFonts.montserratTextTheme(ThemeData.dark().textTheme),
+        colorScheme: const ColorScheme.dark(
+          surface: Color(0xFF161616),
+          onSurface: Color(0xFFE5E1E4),
+          primary: Color(0xFFFF1E00),
+          secondary: Color(0xFFFF5940),
+        ),
+      ),
+      initialRoute: '/splash',
+      onGenerateRoute: _generateRoute,
+    );
+  }
+}
