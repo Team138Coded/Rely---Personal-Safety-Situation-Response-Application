@@ -139,6 +139,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
     _pulseController.stop();
     unawaited(_audio.stopRinging());
+    // Warm up browsers' audio + speech engines while the tap gesture is active.
+    unawaited(_audio.primeForUserGesture());
     unawaited(HapticFeedback.mediumImpact());
 
     setState(() {

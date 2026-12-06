@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/utils/platform_utils.dart' as platform;
 
 /// Owns the fake-call audio experience:
 /// * a looping ringtone for the in-app fallback dialer,
@@ -41,13 +42,48 @@ class CallAudioService {
   bool get isMuted => _muted;
   bool get isSpeakerOn => _speakerOn;
 
+  /// Earpiece/speakerphone routing only exists on native Android. Web, Windows,
+  /// and iOS never receive the Android audio-focus flags.
+  static bool get _isAndroid => !kIsWeb && platform.isAndroid;
+  static bool get _isIOS => !kIsWeb && platform.isIOS;
+
+  /// Must be called synchronously from a user gesture (e.g. the "Answer" tap).
+  ///
+  /// Browsers gate audio playback and speech synthesis behind user activation.
+  /// The call itself starts after a short "Connecting…" delay, so we warm up
+  /// both the ambient player's audio context and the speech engine while the
+  /// gesture is still active. Harmless no-op on native platforms.
+  Future<void> primeForUserGesture() async {
+    if (!kIsWeb || _disposed) return;
+
+    // Resume/create the ambient AudioContext inside the gesture window. It is
+    // played silently until beginCall raises the volume.
+    try {
+      await _ambientPlayer.play(
+        AssetSource('audio/call_ambient.wav'),
+        volume: 0,
+      );
+    } catch (e) {
+      debugPrint('CallAudioService: ambient prime skipped: $e');
+    }
+
+    // A blank utterance unlocks the speech engine without audible output.
+    try {
+      await _tts.speak(' ');
+    } catch (e) {
+      debugPrint('CallAudioService: TTS prime skipped: $e');
+    }
+  }
+
   /// Plays the bundled synthetic ringtone on the in-app fallback dialer.
   Future<void> startRinging() async {
     if (_disposed) return;
     try {
       await _ringtonePlayer.stop();
       await _ringtonePlayer.setReleaseMode(ReleaseMode.loop);
-      await _ringtonePlayer.setAudioContext(_ringContext);
+      if (_isAndroid || _isIOS) {
+        await _ringtonePlayer.setAudioContext(_ringContext);
+      }
       await _ringtonePlayer.play(
         AssetSource('audio/ringtone.wav'),
         volume: _ringtoneVolume,
@@ -145,10 +181,12 @@ class CallAudioService {
     }
     await stopRinging();
 
-    try {
-      await AudioPlayer.global.setAudioContext(_normalContext);
-    } catch (_) {
-      // Desktop platforms do not implement audio contexts.
+    if (_isAndroid || _isIOS) {
+      try {
+        await AudioPlayer.global.setAudioContext(_normalContext);
+      } catch (_) {
+        // Desktop platforms do not implement audio contexts.
+      }
     }
   }
 
@@ -171,7 +209,9 @@ class CallAudioService {
   Future<void> _startAmbient() async {
     try {
       await _ambientPlayer.setReleaseMode(ReleaseMode.loop);
-      await _ambientPlayer.setAudioContext(_voiceContext(_speakerOn));
+      if (_isAndroid || _isIOS) {
+        await _ambientPlayer.setAudioContext(_voiceContext(_speakerOn));
+      }
       await _ambientPlayer.play(
         AssetSource('audio/call_ambient.wav'),
         volume: _ambientVolume,
@@ -190,21 +230,27 @@ class CallAudioService {
   }
 
   Future<void> _applyOutputRoute(bool speaker) async {
+    // Web and desktop have no earpiece/speakerphone route to switch; audio
+    // always plays through the system speakers. Setting an audio context on
+    // those targets is unsupported, so skip it entirely.
+    if (!_isAndroid && !_isIOS) return;
+
     final context = _voiceContext(speaker);
     try {
       await AudioPlayer.global.setAudioContext(context);
     } catch (e) {
-      debugPrint('CallAudioService: Android audio route unavailable: $e');
+      debugPrint('CallAudioService: native audio route unavailable: $e');
     }
     try {
       await _ambientPlayer.setAudioContext(context);
     } catch (_) {
-      // The ambient player is created lazily.
+      // The ambient player may not have started yet.
     }
     await _applyTtsAudioCategory(speaker);
   }
 
   Future<void> _applyTtsAudioCategory(bool speaker) async {
+    if (!_isIOS) return;
     try {
       await _tts.setIosAudioCategory(
         IosTextToSpeechAudioCategory.playAndRecord,
@@ -229,7 +275,9 @@ class CallAudioService {
       );
       await _tts.setPitch(1.0);
       await _tts.setVolume(1.0);
-      await _tts.setSharedInstance(true);
+      if (_isIOS) {
+        await _tts.setSharedInstance(true);
+      }
       await _applyTtsAudioCategory(_speakerOn);
       await _selectBestVoice();
     } catch (e) {
@@ -336,8 +384,8 @@ class CallAudioService {
   }
 
   AudioContext get _ringContext => AudioContext(
-    android: const AudioContextAndroid(
-      isSpeakerphoneOn: true,
+    android: AudioContextAndroid(
+      isSpeakerphoneOn: _isAndroid,
       audioMode: AndroidAudioMode.ringtone,
       stayAwake: true,
       contentType: AndroidContentType.sonification,
@@ -352,7 +400,8 @@ class CallAudioService {
 
   AudioContext _voiceContext(bool speaker) => AudioContext(
     android: AudioContextAndroid(
-      isSpeakerphoneOn: speaker,
+      // Only Android can route to the earpiece vs. the loudspeaker.
+      isSpeakerphoneOn: _isAndroid && speaker,
       audioMode: AndroidAudioMode.inCommunication,
       stayAwake: true,
       contentType: AndroidContentType.speech,

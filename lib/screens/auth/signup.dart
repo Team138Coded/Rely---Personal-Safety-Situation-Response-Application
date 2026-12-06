@@ -134,6 +134,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 TextFormField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: GoogleFonts.montserrat(color: Colors.white),
                   decoration: const InputDecoration(
                     labelText: 'EMAIL',
@@ -147,6 +149,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 // Username Field
                 TextFormField(
                   controller: _usernameController,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: GoogleFonts.montserrat(color: Colors.white),
                   decoration: const InputDecoration(
                     labelText: 'USERNAME',
