@@ -17,7 +17,7 @@
 ![Supabase](https://img.shields.io/badge/Supabase-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
 ![Google Maps](https://img.shields.io/badge/Google_Maps-4285F4?style=for-the-badge&logo=googlemaps&logoColor=white)
-![Twilio](https://img.shields.io/badge/Twilio-F22F46?style=for-the-badge&logo=twilio&logoColor=white)
+![Gemini](https://img.shields.io/badge/Gemini-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white)
 
 ![Status](https://img.shields.io/badge/status-student_prototype-ff1e00?style=for-the-badge)
 ![Course](https://img.shields.io/badge/COMSATS_Wah-CSC303_Mobile_App_Development-0a0a0a?style=for-the-badge)
@@ -152,8 +152,8 @@ flowchart LR
     App[Flutter App] <--> SB[(Supabase)]
     App --> API[Node.js Service]
     App --> Maps[Google Maps API]
-    API --> LLM[Groq LLM API]
-    API --> SMS[Twilio SMS]
+    API --> LLM[Gemini API]
+    API --> SMS[SMS fallback]
     SB --> API
 ```
 
@@ -167,9 +167,9 @@ flowchart LR
 | Mobile app | Flutter and Dart | One codebase for Android and iOS, with full control over custom UI and animation |
 | Database and auth | Supabase | Authentication, Postgres, row level security and real time updates |
 | Escalation service | Node.js and Express | Timer expiry checks, alert dispatch, and a safe proxy to the LLM |
-| AI responses | Groq API | Fast language model responses for situational pretexts |
+| AI responses | Google Gemini API | Language model responses for situational pretexts |
 | Maps and location | Google Maps API, device GPS | Live location and nearby safe points |
-| Fallback alerts | Twilio SMS | Alerts when mobile data is weak or unavailable |
+| Fallback alerts | SMS provider | Alerts when mobile data is weak or unavailable |
 
 </details>
 
@@ -264,7 +264,7 @@ These rules guide every decision in the app.
 * [Flutter SDK](https://docs.flutter.dev/get-started/install)
 * [Node.js](https://nodejs.org/)
 * A [Supabase](https://supabase.com/) project
-* API keys for Groq, Google Maps and Twilio
+* API keys for Gemini and Google Maps
 
 </details>
 
@@ -298,10 +298,8 @@ flutter run
 ```env
 SUPABASE_URL=your_supabase_url
 SUPABASE_ANON_KEY=your_supabase_anon_key
-GROQ_API_KEY=your_groq_key
+GEMINI_API_KEY=your_gemini_key
 GOOGLE_MAPS_API_KEY=your_google_maps_key
-TWILIO_ACCOUNT_SID=your_twilio_sid
-TWILIO_AUTH_TOKEN=your_twilio_token
 ```
 
 > [!IMPORTANT]
