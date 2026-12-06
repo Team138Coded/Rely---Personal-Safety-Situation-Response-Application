@@ -39,7 +39,9 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (!mounted) return;
       final message = e.toString().replaceFirst('Exception: ', '');
-      final isUnconfirmed = message.toLowerCase().contains('verify your email');
+      final lowerMessage = message.toLowerCase();
+      final isUnconfirmed =
+          lowerMessage.contains('confirm') || lowerMessage.contains('verify');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(message),
@@ -214,6 +216,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 TextFormField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: GoogleFonts.montserrat(
                     color: Colors.white,
                     fontSize: 14,
@@ -244,6 +248,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 TextFormField(
                   controller: _passwordController,
                   obscureText: _obscurePassword,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: GoogleFonts.montserrat(
                     color: Colors.white,
                     fontSize: 14,

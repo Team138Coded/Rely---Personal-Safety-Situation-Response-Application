@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:relyapp/utils/validators.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -91,7 +95,8 @@ class AuthService {
     }
 
     try {
-      final response = await client.auth.signInWithPassword(
+      final response = await _signInWithPassword(
+        client: client,
         email: trimmedEmail,
         password: password,
       );
@@ -103,16 +108,51 @@ class AuthService {
       final fallbackUsername =
           user.userMetadata?['username']?.toString() ??
           trimmedEmail.split('@').first;
-      await _ensureUserProfile(client, user, fallbackUsername);
-      await _logLoginAttempt(
-        client,
-        userId: user.id,
-        email: trimmedEmail,
-        status: 'success',
+
+      // Profile sync and telemetry are intentionally fire-and-forget: a slow
+      // or failing insert must never turn a valid login into an error.
+      unawaited(_ensureUserProfile(client, user, fallbackUsername));
+      unawaited(
+        _logLoginAttempt(
+          client,
+          userId: user.id,
+          email: trimmedEmail,
+          status: 'success',
+        ),
       );
+      unawaited(_logSession(client, user));
       return user;
     } on AuthException catch (e) {
       _throwAuthException(e);
+    }
+  }
+
+  /// Signs in with the exact password first, then retries once with surrounding
+  /// whitespace removed (mobile keyboards and password managers occasionally
+  /// add it) without ever altering a genuinely valid password.
+  Future<AuthResponse> _signInWithPassword({
+    required SupabaseClient client,
+    required String email,
+    required String password,
+  }) async {
+    try {
+      return await client.auth.signInWithPassword(
+        email: email,
+        password: password,
+      );
+    } on AuthException catch (e) {
+      final trimmedPassword = password.trim();
+      final isCredentialError =
+          e.code == 'invalid_credentials' || e.code == 'invalid_login';
+      if (isCredentialError &&
+          trimmedPassword.isNotEmpty &&
+          trimmedPassword != password) {
+        return client.auth.signInWithPassword(
+          email: email,
+          password: trimmedPassword,
+        );
+      }
+      rethrow;
     }
   }
 
@@ -226,10 +266,44 @@ class AuthService {
         'user_id': userId,
         'email': email,
         'login_status': status,
+        // INET columns must receive SQL NULL, never an empty string.
+        'ip_address': null,
       });
     } catch (e) {
       // Non-blocking audit log.
       debugPrint('AuthService: login history insert failed: $e');
+    }
+  }
+
+  /// Records the current auth session without ever storing the raw token.
+  /// Any schema/RLS/network failure is swallowed so it cannot block login.
+  Future<void> _logSession(SupabaseClient client, User user) async {
+    try {
+      final session = client.auth.currentSession;
+      final token = session?.accessToken;
+      if (token == null || token.isEmpty) return;
+
+      final expiresAt = session?.expiresAt;
+      final expiry = expiresAt != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              expiresAt * 1000,
+              isUtc: true,
+            )
+          : DateTime.now().toUtc().add(const Duration(days: 7));
+      final device = kIsWeb ? 'Web' : defaultTargetPlatform.name;
+
+      await client.from('user_sessions').insert({
+        'user_id': user.id,
+        'session_token_hash': sha256.convert(utf8.encode(token)).toString(),
+        'device_name': device,
+        'ip_address': null,
+        'user_agent': 'Rely/$device',
+        'is_active': true,
+        'expires_at': expiry.toUtc().toIso8601String(),
+      });
+    } catch (e) {
+      // Non-blocking session telemetry.
+      debugPrint('AuthService: session insert failed: $e');
     }
   }
 
@@ -254,36 +328,14 @@ class AuthService {
   }
 
   Never _throwAuthException(AuthException e) {
-    switch (e.code) {
-      case 'invalid_credentials':
-      case 'invalid_login':
-        throw Exception(
-          'Invalid email or password. Please check your credentials.',
-        );
-      case 'user_not_found':
-        throw Exception(
-          'No account found with this email address. Please sign up first.',
-        );
-      case 'email_not_confirmed':
-        throw Exception('Please verify your email address before signing in.');
-      case 'user_banned':
-      case 'user_blocked':
-        throw Exception(
-          'Your account has been temporarily locked. Try again later.',
-        );
-      case 'email_exists':
-      case 'user_already_exists':
-      case 'email_already_in_use':
-        throw Exception('An account already exists with this email address.');
-      case 'weak_password':
-        throw Exception(
-          'Password is too weak. Please choose a stronger password.',
-        );
-      default:
-        throw Exception(
-          e.message.isNotEmpty ? e.message : 'Authentication failed.',
-        );
-    }
+    // Surface the exact message returned by Supabase so the SnackBar reflects
+    // what actually happened (invalid credentials, unconfirmed email, etc.)
+    // instead of a generic remapped string.
+    final message = e.message.trim();
+    debugPrint('AuthService: ${e.code}: $message');
+    throw Exception(
+      message.isNotEmpty ? message : 'Authentication failed (${e.code}).',
+    );
   }
 
   /// Signs out the current user.

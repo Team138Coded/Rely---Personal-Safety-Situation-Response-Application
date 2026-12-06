@@ -10,14 +10,17 @@ class Env {
 
   /// Loads `.env` from Flutter asset bundle. Safe across mobile, desktop, and web.
   static Future<void> load({String assetPath = '.env'}) async {
-    try {
-      final raw = await rootBundle.loadString(assetPath);
-      _parseAndStore(raw);
-      _loaded = true;
-    } catch (e) {
-      _loaded = false;
-      debugPrint('Env: failed to load $assetPath: $e');
+    for (final candidate in {assetPath, 'assets/$assetPath'}) {
+      try {
+        final raw = await rootBundle.loadString(candidate);
+        _parseAndStore(raw);
+        _loaded = true;
+        return;
+      } catch (e) {
+        debugPrint('Env: failed to load $candidate: $e');
+      }
     }
+    _loaded = false;
   }
 
   static void _parseAndStore(String raw) {

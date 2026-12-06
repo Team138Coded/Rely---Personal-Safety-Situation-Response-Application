@@ -161,6 +161,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 TextFormField(
                   controller: _passwordController,
                   obscureText: _obscurePassword,
+                  autocorrect: false,
+                  enableSuggestions: false,
                   style: GoogleFonts.montserrat(color: Colors.white),
                   decoration: InputDecoration(
                     labelText: 'PASSWORD',
