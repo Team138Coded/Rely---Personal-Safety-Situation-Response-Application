@@ -35,6 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isUncertaintyMode = true;
   int _selectedNavIndex = 0;
   UncertaintyFormat _selectedFormat = UncertaintyFormat.call;
+  CallScriptLanguage _selectedLanguage = CallScriptLanguage.english;
   bool _generatingResponse = false;
   bool _isSigningOut = false;
   StreamSubscription<AuthState>? _authSubscription;
@@ -113,6 +114,7 @@ class _HomeScreenState extends State<HomeScreen> {
         situation: situation,
         customText: customText,
         format: _selectedFormat,
+        language: _selectedLanguage,
       );
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -214,7 +216,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         elevation: 0,
-        backgroundColor: Colors.black87,
+        backgroundColor: const Color(0xFF0A0A0A),
         foregroundColor: Colors.white,
         actions: [
           // Global SOS action reachable from every screen (FR 3)
@@ -418,6 +420,23 @@ class _HomeScreenState extends State<HomeScreen> {
                 setState(() => _selectedFormat = selection.first);
               },
             ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(
+                  'Script language',
+                  style: GoogleFonts.montserrat(
+                    color: Colors.white54,
+                    fontSize: 12,
+                  ),
+                ),
+                _buildLanguageChip('English', CallScriptLanguage.english),
+                _buildLanguageChip('اردو', CallScriptLanguage.urdu),
+              ],
+            ),
             const Spacer(),
             if (_generatingResponse)
               const CircularProgressIndicator(color: Color(0xFFFF1E00))
@@ -590,6 +609,30 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Build the script-language selector chip.
+  Widget _buildLanguageChip(String label, CallScriptLanguage language) {
+    final selected = _selectedLanguage == language;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: GoogleFonts.montserrat(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: const Color(0xFF161616),
+      selectedColor: const Color(0xFFFF1E00),
+      side: BorderSide(
+        color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+      ),
+      onSelected: (_) => setState(() => _selectedLanguage = language),
+    );
+  }
+
   /// Build a situation type chip
   Widget _buildSituationChip(BuildContext context, String situation) {
     return FilterChip(
@@ -628,7 +671,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Drawer with authenticated profile and wired settings/navigation
   Widget _buildDrawer(BuildContext context) {
     return Drawer(
-      backgroundColor: const Color(0xFF111113),
+      backgroundColor: const Color(0xFF161616),
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
@@ -768,11 +811,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             onTap: _logout,
           ),
-          const Padding(
-            padding: EdgeInsets.all(16.0),
+          Padding(
+            padding: const EdgeInsets.all(16.0),
             child: Text(
               'rely v1.0',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
+              style: GoogleFonts.montserrat(
+                color: Colors.white54,
+                fontSize: 12,
+              ),
               textAlign: TextAlign.center,
             ),
           ),

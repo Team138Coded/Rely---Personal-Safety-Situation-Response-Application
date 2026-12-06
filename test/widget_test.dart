@@ -52,8 +52,25 @@ void main() {
         expect(res.callerOrSender, isNotEmpty);
         expect(res.scriptLines, isNotEmpty);
         expect(res.isFromAi, isFalse);
+        expect(res.phoneOrSubtitle, contains('+92'));
+        expect(res.language, CallScriptLanguage.english);
       },
     );
+
+    test('returns a natural Urdu caller script and Pakistani number', () async {
+      final service = ResponseService();
+      final res = await service.generateResponse(
+        situation: 'Meeting',
+        format: UncertaintyFormat.call,
+        language: CallScriptLanguage.urdu,
+      );
+
+      expect(res.language, CallScriptLanguage.urdu);
+      expect(res.callerOrSender, 'Ammi');
+      expect(res.phoneOrSubtitle, contains('+92'));
+      expect(res.scriptLines.join(' '), contains('گھر'));
+      expect(res.isFromAi, isFalse);
+    });
 
     test('blocks prompt injection attempts', () async {
       final service = ResponseService();

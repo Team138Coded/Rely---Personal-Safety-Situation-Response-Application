@@ -211,28 +211,30 @@ class _ContactsTabState extends State<ContactsTab> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Emergency Contacts',
-                    style: GoogleFonts.montserrat(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Emergency Contacts',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Alerted automatically during SOS & Check-In',
-                    style: GoogleFonts.montserrat(
-                      color: Colors.white60,
-                      fontSize: 12,
+                    Text(
+                      'Alerted automatically during SOS & Check-In',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white60,
+                        fontSize: 12,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: () => _openContactDialog(),
                 icon: const Icon(Icons.person_add, size: 18),
@@ -240,6 +242,11 @@ class _ContactsTabState extends State<ContactsTab> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFFF1E00),
                   foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  visualDensity: VisualDensity.compact,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),

@@ -39,6 +39,9 @@ dependencies:
   http: ^1.6.0
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
+  audioplayers: ^6.8.1
+  flutter_callkit_incoming: ^3.1.6
+  flutter_tts: ^4.2.5
 
 dev_dependencies:
   flutter_test:
@@ -105,3 +108,4 @@ flutter:
     - .env
     - assets/vectors/
     - assets/lottie/
+    - assets/audio/
