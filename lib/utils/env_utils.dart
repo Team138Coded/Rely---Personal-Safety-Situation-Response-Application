@@ -21,6 +21,9 @@ class Env {
   static const String _builtInGeminiApiKey = String.fromEnvironment(
     'GEMINI_API_KEY',
   );
+  static const String _builtInDemoContact = String.fromEnvironment(
+    'DEMO_CONTACT',
+  );
   static const String _builtInViteSupabaseUrl = String.fromEnvironment(
     'VITE_SUPABASE_URL',
   );
@@ -103,6 +106,11 @@ class Env {
 
   static String? get geminiApiKey =>
       optional('GEMINI_API_KEY') ?? _usable(_builtInGeminiApiKey);
+
+  /// Demo/test phone number from `.env`, or the compiled `--dart-define`
+  /// fallback used by Web deployments. When null/empty, settings provide it.
+  static String? get demoContact =>
+      optional('DEMO_CONTACT') ?? _usable(_builtInDemoContact);
 
   /// True when auth keys are available from either the asset or compile-time
   /// defines. Useful for startup diagnostics.

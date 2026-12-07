@@ -5,6 +5,7 @@ import 'package:relyapp/screens/auth/signup.dart';
 import 'package:relyapp/screens/home/home.dart';
 import 'package:relyapp/screens/splash/splash.dart';
 import 'package:relyapp/services/checkin_service.dart';
+import 'package:relyapp/utils/app_messenger.dart';
 import 'package:relyapp/utils/env_utils.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -53,6 +54,15 @@ Future<void> main() async {
     );
   }
 
+  // Demo Mode safety default: .env / --dart-define DEMO_CONTACT wins, and the
+  // Settings demo number is used when no env value is supplied.
+  final demoContact = Env.demoContact;
+  debugPrint(
+    demoContact == null || demoContact.isEmpty
+        ? 'Rely: DEMO_CONTACT not set; falling back to the Settings demo number.'
+        : 'Rely: DEMO_CONTACT configured for Demo Mode interception.',
+  );
+
   await CheckInService.instance.restoreActiveTimer();
   runApp(const RelyApp());
 }
@@ -76,6 +86,7 @@ class RelyApp extends StatelessWidget {
         ),
       ),
       initialRoute: '/splash',
+      scaffoldMessengerKey: rootScaffoldMessengerKey,
       onGenerateRoute: _generateRoute,
     );
   }

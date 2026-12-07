@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_show_when_locked/flutter_show_when_locked.dart';
 import 'package:relyapp/services/history_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 enum CheckInPhase { idle, active, gracePeriod, escalated }
 
@@ -27,6 +29,7 @@ class CheckInService extends ChangeNotifier {
   int _remainingSeconds = 0;
   int _graceRemainingSeconds = 0;
   DateTime? _expiresAt;
+  bool _lockScreenEngaged = false;
 
   /// Registered by the root Home shell to show the escalation SOS flow.
   VoidCallback? onEscalationTriggered;
@@ -150,27 +153,99 @@ class CheckInService extends ChangeNotifier {
 
   void _startTicker() {
     _ticker?.cancel();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_phase == CheckInPhase.active) {
-        if (_remainingSeconds > 1) {
-          _remainingSeconds--;
-          notifyListeners();
-        } else {
-          _remainingSeconds = 0;
-          _phase = CheckInPhase.gracePeriod;
-          _graceRemainingSeconds = graceDurationSeconds;
-          notifyListeners();
-        }
-      } else if (_phase == CheckInPhase.gracePeriod) {
-        if (_graceRemainingSeconds > 1) {
-          _graceRemainingSeconds--;
-          notifyListeners();
-        } else {
-          _graceRemainingSeconds = 0;
-          unawaited(escalateToEmergency());
-        }
+    _ticker = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _syncWithClock(),
+    );
+    // Recompute immediately so a restored timer is accurate before the first
+    // one-second tick, even after the screen was asleep.
+    _syncWithClock();
+  }
+
+  /// Derives every countdown value from the absolute [expiresAt] timestamp.
+  /// Sleep, background throttling, or frame drops can therefore never make the
+  /// timer drift; on wake it simply re-reads the wall clock.
+  void _syncWithClock() {
+    if (_phase == CheckInPhase.idle || _phase == CheckInPhase.escalated) {
+      return;
+    }
+    final expires = _expiresAt;
+    if (expires == null) return;
+
+    final now = DateTime.now();
+
+    if (_phase == CheckInPhase.active) {
+      final remainingMs = expires.difference(now).inMilliseconds;
+      if (remainingMs <= 0) {
+        _remainingSeconds = 0;
+        notifyListeners();
+        unawaited(escalateToEmergency());
+        return;
       }
-    });
+
+      final seconds = (remainingMs / 1000).ceil();
+      final changed = seconds != _remainingSeconds;
+      _remainingSeconds = seconds;
+
+      if (seconds <= 30) {
+        unawaited(_engageLockScreen());
+      }
+      if (changed) notifyListeners();
+      return;
+    }
+
+    if (_phase == CheckInPhase.gracePeriod) {
+      final graceDeadline = expires.add(
+        const Duration(seconds: graceDurationSeconds),
+      );
+      final graceMs = graceDeadline.difference(now).inMilliseconds;
+      if (graceMs <= 0) {
+        _graceRemainingSeconds = 0;
+        notifyListeners();
+        unawaited(escalateToEmergency());
+        return;
+      }
+
+      final seconds = (graceMs / 1000).ceil();
+      if (seconds != _graceRemainingSeconds) {
+        _graceRemainingSeconds = seconds;
+        notifyListeners();
+      }
+      // A restored/visible grace period is always a lock-screen alert window.
+      unawaited(_engageLockScreen());
+    }
+  }
+
+  /// Wakes the screen and keeps it on over the lock screen so the emergency
+  /// prompt is visible without the user unlocking the phone.
+  Future<void> _engageLockScreen() async {
+    if (_lockScreenEngaged) return;
+    _lockScreenEngaged = true;
+    try {
+      await WakelockPlus.enable();
+    } catch (e) {
+      debugPrint('CheckInService: wakelock unavailable: $e');
+    }
+    try {
+      await FlutterShowWhenLocked().show();
+    } catch (e) {
+      debugPrint('CheckInService: show-when-locked unavailable: $e');
+    }
+  }
+
+  /// Restores normal screen sleep / lock-screen behaviour.
+  Future<void> releaseWakeLock() async {
+    _lockScreenEngaged = false;
+    try {
+      await WakelockPlus.disable();
+    } catch (e) {
+      debugPrint('CheckInService: wakelock disable failed: $e');
+    }
+    try {
+      await FlutterShowWhenLocked().hide();
+    } catch (e) {
+      debugPrint('CheckInService: hide-when-locked failed: $e');
+    }
   }
 
   /// Confirms that the user is safe and ends the active check-in cleanly.
@@ -181,6 +256,7 @@ class CheckInService extends ChangeNotifier {
 
     await _updateRemoteStatus('confirmed', timestampField: 'confirmed_at');
     await _clearLocalState();
+    await releaseWakeLock();
 
     _phase = CheckInPhase.idle;
     _activeId = null;
@@ -203,6 +279,7 @@ class CheckInService extends ChangeNotifier {
     _ticker?.cancel();
     await _updateRemoteStatus('confirmed', timestampField: 'confirmed_at');
     await _clearLocalState();
+    await releaseWakeLock();
 
     _phase = CheckInPhase.idle;
     _activeId = null;
@@ -218,6 +295,10 @@ class CheckInService extends ChangeNotifier {
     _ticker?.cancel();
     final noteCopy = _note;
     _phase = CheckInPhase.escalated;
+
+    // Wake the raised check-in alert over the lock screen so escalation runs
+    // even when the phone was asleep and the user never touched it.
+    await _engageLockScreen();
     notifyListeners();
 
     await _updateRemoteStatus('escalated', timestampField: 'escalated_at');
@@ -243,6 +324,7 @@ class CheckInService extends ChangeNotifier {
       _remainingSeconds = 0;
       _graceRemainingSeconds = 0;
       _expiresAt = null;
+      unawaited(releaseWakeLock());
       notifyListeners();
     }
   }

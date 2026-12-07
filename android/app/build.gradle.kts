@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "com.example.relyapp"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android 14.x requires API 37; the Flutter default is
+    // 36 on this SDK, so pin the app one level higher.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

@@ -16,6 +16,7 @@ import 'package:relyapp/services/auth_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/services/sms_sender_background.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -49,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadProfile();
+    unawaited(SmsSenderBackground.instance.requestPermissions());
     _checkInService.onEscalationTriggered = _handleCheckInEscalation;
     _authSubscription = _authService.authStateChanges.listen(
       _handleAuthStateChange,

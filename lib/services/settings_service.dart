@@ -1,4 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:relyapp/utils/env_utils.dart';
 
 class AppSettings {
   const AppSettings({
@@ -80,7 +81,9 @@ class SettingsService {
         normalPin: prefs.getString(_kNormalPin) ?? '1234',
         demoModeEnabled: prefs.getBool(_kDemoMode) ?? true,
         demoTestNumber:
-            prefs.getString(_kDemoTestNumber) ?? '03001234567',
+            prefs.getString(_kDemoTestNumber) ??
+            Env.demoContact ??
+            '03001234567',
       );
     } catch (_) {
       return const AppSettings();

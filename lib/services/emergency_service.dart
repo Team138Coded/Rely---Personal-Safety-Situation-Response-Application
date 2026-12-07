@@ -6,6 +6,9 @@ import 'package:relyapp/services/contacts_service.dart';
 import 'package:relyapp/services/history_service.dart';
 import 'package:relyapp/services/location_service.dart';
 import 'package:relyapp/services/settings_service.dart';
+import 'package:relyapp/services/sms_sender_background.dart';
+import 'package:relyapp/utils/app_messenger.dart';
+import 'package:relyapp/utils/env_utils.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -89,9 +92,9 @@ class EmergencyService {
   /// The single source of truth for every emergency dial target.
   ///
   /// When Demo/Test Mode is on (the default), real emergency short codes such
-  /// as `1122`, `15`, or `911` are replaced with the user's Demo Test Phone
-  /// Number so a presentation never calls real emergency services. Normal
-  /// contact numbers pass through unchanged.
+  /// as `1122`, `15`, or `911` are replaced with `DEMO_CONTACT` from `.env`
+  /// (or the Settings demo number when the env value is empty). Normal contact
+  /// numbers pass through unchanged.
   static Future<String> resolveDialNumber(String rawNumber) async {
     final cleaned = _cleanNumber(rawNumber);
     final requested = cleaned.isEmpty ? rawNumber.trim() : cleaned;
@@ -100,18 +103,32 @@ class EmergencyService {
     final settings = await SettingsService().load();
     if (!settings.demoModeEnabled) return requested;
 
-    final testNumber = _cleanNumber(settings.demoTestNumber);
-    return testNumber.isEmpty ? requested : testNumber;
+    final demoNumber = _configuredDemoContact(settings);
+    if (demoNumber.isEmpty) return requested;
+
+    if (demoNumber != requested) {
+      showGlobalSnackBar(
+        'DEMO MODE: Routed emergency alert to DEMO_CONTACT ($demoNumber)',
+      );
+    }
+    return demoNumber;
   }
 
-  /// Chooses the number that receives the location SMS: the Demo Test Number
-  /// while Demo Mode is on, otherwise the primary emergency contact.
+  static String _configuredDemoContact(AppSettings settings) {
+    final envContact = _cleanNumber(Env.demoContact ?? '');
+    if (envContact.isNotEmpty) return envContact;
+    return _cleanNumber(settings.demoTestNumber);
+  }
+
+  /// Chooses the number that receives the location SMS: `DEMO_CONTACT` /
+  /// Settings demo number while Demo Mode is on, otherwise the primary
+  /// emergency contact.
   Future<String> _resolveSmsTarget(
     List<Map<String, dynamic>> contacts,
     AppSettings settings,
   ) async {
     if (settings.demoModeEnabled) {
-      final demoNumber = _cleanNumber(settings.demoTestNumber);
+      final demoNumber = _configuredDemoContact(settings);
       if (demoNumber.isNotEmpty) return demoNumber;
     }
     if (contacts.isEmpty) return '';
@@ -149,6 +166,10 @@ class EmergencyService {
         resolved: resolvedNumber,
       );
     }
+
+    // Ask for SMS permission while the user is actively enabling SOS so the
+    // alert can go out silently in the background.
+    await SmsSenderBackground.instance.requestPermissions();
 
     return dispatchEmergencyAlert(
       eventType: eventType,
@@ -220,9 +241,10 @@ class EmergencyService {
       }
     }
 
-    // Open the native SMS composer with the live Google Maps link.
+    // Send the alert SMS silently in the background on Android. The `sms:`
+    // composer is only a fallback when permission is denied or on Web.
     if (smsTarget.isNotEmpty) {
-      await _openLocationSms(
+      await _sendOrOpenLocationSms(
         smsTarget,
         location,
         prefix: 'RELY EMERGENCY ALERT: I need help.',
@@ -304,12 +326,34 @@ class EmergencyService {
       }
     }
 
-    await _openLocationSms(
+    await _sendOrOpenLocationSms(
       target,
       location,
       prefix: 'RELY TEST LOCATION (Demo Mode).',
     );
     return target;
+  }
+
+  /// Sends silently through Android's SMS service when permission allows, and
+  /// falls back to the native `sms:` composer on Web / denied permission.
+  Future<void> _sendOrOpenLocationSms(
+    String phoneNumber,
+    LocationResult location, {
+    required String prefix,
+  }) async {
+    final cleaned = _cleanNumber(phoneNumber);
+    if (cleaned.isEmpty) return;
+
+    final message =
+        '$prefix My current location: ${location.googleMapsUrl} (${location.formattedCoords}).';
+
+    final sent = await SmsSenderBackground.instance.sendSms(
+      phoneNumber: cleaned,
+      message: message,
+    );
+    if (sent) return;
+
+    await _openLocationSms(phoneNumber, location, prefix: prefix);
   }
 
   Future<bool> _openLocationSms(

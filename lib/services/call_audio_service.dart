@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:relyapp/services/audio_routing_service.dart';
+import 'package:relyapp/services/neural_tts_service.dart';
 import 'package:relyapp/services/response_service.dart';
 import 'package:relyapp/utils/platform_utils.dart' as platform;
 
@@ -20,6 +21,7 @@ class CallAudioService {
 
   final AudioPlayer _ringtonePlayer = AudioPlayer(playerId: 'rely-ringtone');
   final AudioPlayer _ambientPlayer = AudioPlayer(playerId: 'rely-call-ambient');
+  final AudioPlayer _neuralPlayer = AudioPlayer(playerId: 'rely-neural-voice');
   final FlutterTts _tts = FlutterTts();
 
   static const double _ringtoneVolume = 0.7;
@@ -34,6 +36,7 @@ class CallAudioService {
   bool _inCall = false;
   bool _finished = false;
   bool _ttsReady = false;
+  bool _neuralEnabled = true;
   bool _disposed = false;
   int _lineIndex = 0;
   int _runId = 0;
@@ -68,6 +71,18 @@ class CallAudioService {
       );
     } catch (e) {
       debugPrint('CallAudioService: ambient prime skipped: $e');
+    }
+
+    // Unlock the element that later plays neural MP3 bytes so the browser
+    // permits asynchronous neural audio playback after the Answer tap.
+    try {
+      await _neuralPlayer.play(
+        AssetSource('audio/call_ambient.wav'),
+        volume: 0,
+      );
+      await _neuralPlayer.stop();
+    } catch (e) {
+      debugPrint('CallAudioService: neural player prime skipped: $e');
     }
 
     // A blank utterance unlocks the speech engine without audible output.
@@ -133,8 +148,10 @@ class CallAudioService {
     _onFinished = onFinished;
 
     // Each call may use a different language/gender, so voices are re-selected
-    // once per answered call instead of being cached forever.
+    // once per answered call instead of being cached forever. The neural
+    // engine is retried on every new call in case the previous call was offline.
     _ttsReady = false;
+    _neuralEnabled = true;
 
     await _applyOutputRoute(speaker);
     await _prepareTts();
@@ -155,6 +172,11 @@ class CallAudioService {
         await _tts.stop();
       } catch (_) {
         // Ignore engine shutdown races.
+      }
+      try {
+        await _neuralPlayer.stop();
+      } catch (_) {
+        // The neural player may not be active.
       }
       await _safeAmbientVolume(0);
       return;
@@ -186,6 +208,11 @@ class CallAudioService {
       // Ignore engine shutdown races.
     }
     try {
+      await _neuralPlayer.stop();
+    } catch (_) {
+      // Neural player may not have started.
+    }
+    try {
       await _ambientPlayer.stop();
     } catch (_) {
       // Player may not have started.
@@ -215,6 +242,11 @@ class CallAudioService {
     }
     try {
       await _ambientPlayer.dispose();
+    } catch (_) {
+      // Best-effort cleanup.
+    }
+    try {
+      await _neuralPlayer.dispose();
     } catch (_) {
       // Best-effort cleanup.
     }
@@ -267,6 +299,11 @@ class CallAudioService {
       await _ambientPlayer.setAudioContext(context);
     } catch (_) {
       // The ambient player may not have started yet.
+    }
+    try {
+      await _neuralPlayer.setAudioContext(context);
+    } catch (_) {
+      // The neural player may not have started yet.
     }
     await _applyTtsAudioCategory(speaker);
   }
@@ -374,6 +411,17 @@ class CallAudioService {
     'en-gb-x-gba',
   ];
 
+  /// Names used by enhanced / network engines. Chrome exposes Google voices,
+  /// Android exposes "network"/"enhanced" packs, and Windows exposes "natural".
+  static const List<String> _enhancedVoiceKeywords = [
+    'google',
+    'network',
+    'enhanced',
+    'neural',
+    'natural',
+    'premium',
+  ];
+
   Future<void> _selectBestVoice() async {
     final locale = _language.locale;
     final prefix = _language == CallScriptLanguage.urdu ? 'ur' : 'en';
@@ -430,7 +478,21 @@ class CallAudioService {
       }
     }
 
-    // Tier 3: the highest-quality voice in the locale, whatever its gender.
+    // Tier 3: an explicitly enhanced / network / Google voice in the locale,
+    // preferred over default offline robotic engines.
+    if (chosen == null) {
+      for (final voice in voices) {
+        final name = (voice['name'] ?? '').toString().toLowerCase();
+        final voiceLocale = (voice['locale'] ?? '').toString().toLowerCase();
+        if (!voiceLocale.startsWith(prefix)) continue;
+        if (_enhancedVoiceKeywords.any(name.contains)) {
+          chosen = voice;
+          break;
+        }
+      }
+    }
+
+    // Tier 4: the highest-quality voice in the locale, whatever its gender.
     if (chosen == null) {
       var bestQuality = -1;
       for (final voice in voices) {
@@ -483,17 +545,14 @@ class CallAudioService {
     final runId = ++_runId;
     for (var index = 0; index < sentences.length; index++) {
       if (!_isRunActive(runId)) return;
-      onSentenceStarted(index, sentences[index]);
-      try {
-        await _tts
-            .speak(_speechText(sentences[index]), focus: true)
-            .timeout(const Duration(seconds: 25));
-      } catch (e) {
-        debugPrint('CallAudioService: reply speech interrupted: $e');
-      }
+      await _speakChunk(
+        sentences[index],
+        timeout: const Duration(seconds: 25),
+        onStart: () => onSentenceStarted(index, sentences[index]),
+      );
       if (!_isRunActive(runId)) return;
       final pauseMs =
-          450 + (sentences[index].length * 4).clamp(0, 300).toInt();
+          450 + (sentences[index].length * 4).clamp(0, 250).toInt();
       await Future<void>.delayed(Duration(milliseconds: pauseMs));
     }
 
@@ -524,22 +583,17 @@ class CallAudioService {
       if (!_isRunActive(runId)) return;
 
       _lineIndex = index;
-      _onLineStarted?.call(index, _lines[index]);
 
-      try {
-        await _tts
-            .speak(_speechText(_lines[index]), focus: true)
-            .timeout(const Duration(seconds: 35));
-      } catch (e) {
-        debugPrint('CallAudioService: speech interrupted: $e');
-      }
-
+      await _speakChunk(
+        _lines[index],
+        onStart: () => _onLineStarted?.call(index, _lines[index]),
+      );
       if (!_isRunActive(runId)) return;
       _lineIndex = index + 1;
-      // Natural sentence-to-sentence breathing room: 450-750 ms, scaled by
+      // Natural sentence-to-sentence breathing room: 450-700 ms, scaled by
       // how long the line was so short replies don't feel rushed and long
       // ones don't feel clipped.
-      final pauseMs = 450 + (_lines[index].length * 4).clamp(0, 300).toInt();
+      final pauseMs = 450 + (_lines[index].length * 4).clamp(0, 250).toInt();
       await Future<void>.delayed(Duration(milliseconds: pauseMs));
     }
 
@@ -550,6 +604,99 @@ class CallAudioService {
 
   bool _isRunActive(int runId) =>
       runId == _runId && _inCall && !_muted && !_disposed;
+
+  /// Speaks one sentence with the online neural engine first, falling back to
+  /// the best installed device voice only when the network engine is
+  /// unavailable (typically offline).
+  Future<void> _speakChunk(
+    String rawText, {
+    Duration timeout = const Duration(seconds: 35),
+    VoidCallback? onStart,
+  }) async {
+    final text = _speechText(rawText);
+    if (text.isEmpty) return;
+
+    var started = false;
+    void markStarted() {
+      if (started) return;
+      started = true;
+      onStart?.call();
+    }
+
+    if (_neuralEnabled && _inCall && !_muted) {
+      Uint8List? audio;
+      try {
+        audio = await NeuralTtsService.instance
+            .synthesize(
+              text: text,
+              language: _language,
+              voiceGender: _voiceGender,
+              callerName: _callerName,
+            )
+            .timeout(const Duration(seconds: 16));
+      } catch (e) {
+        debugPrint('CallAudioService: neural synthesis failed: $e');
+      }
+
+      if (audio != null && audio.isNotEmpty) {
+        markStarted();
+        if (await _playNeuralAudio(audio)) return;
+      }
+
+      // If neither online engine produced audio this call, stop retrying on
+      // every sentence and use the enhanced on-device voice for the remainder.
+      _neuralEnabled = false;
+    }
+
+    markStarted();
+    try {
+      await _tts.speak(text, focus: true).timeout(timeout);
+    } catch (e) {
+      debugPrint('CallAudioService: speech interrupted: $e');
+    }
+  }
+
+  Future<bool> _playNeuralAudio(Uint8List audio) async {
+    if (_disposed || !_inCall || _muted) return true;
+
+    try {
+      await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
+    } catch (_) {
+      // Some platforms only apply the global audio context.
+    }
+
+    final done = Completer<void>();
+    StreamSubscription<void>? completeSub;
+    StreamSubscription<PlayerState>? stateSub;
+    try {
+      completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
+        if (!done.isCompleted) done.complete();
+      });
+      stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
+        if (state == PlayerState.stopped && !done.isCompleted) {
+          done.complete();
+        }
+      });
+
+      await _neuralPlayer.play(
+        BytesSource(audio, mimeType: 'audio/mpeg'),
+        volume: 1.0,
+      );
+      await done.future.timeout(const Duration(seconds: 30));
+      return true;
+    } catch (e) {
+      debugPrint('CallAudioService: neural playback failed: $e');
+      try {
+        await _neuralPlayer.stop();
+      } catch (_) {
+        // Player may already be stopped.
+      }
+      return false;
+    } finally {
+      await completeSub?.cancel();
+      await stateSub?.cancel();
+    }
+  }
 
   String _speechText(String raw) {
     return raw

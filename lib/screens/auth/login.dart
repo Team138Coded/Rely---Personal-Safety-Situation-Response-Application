@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:relyapp/services/auth_service.dart';
+import 'package:relyapp/services/sms_sender_background.dart';
 import 'package:relyapp/utils/validators.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -34,6 +35,10 @@ class _LoginScreenState extends State<LoginScreen> {
         email: _emailController.text,
         password: _passwordController.text,
       );
+      if (!mounted) return;
+      // Prompt for silent background-SMS permission right after login on
+      // Android, while the user is actively in the app.
+      await SmsSenderBackground.instance.requestPermissions();
       if (!mounted) return;
       Navigator.of(context).pushNamedAndRemoveUntil('/home', (_) => false);
     } catch (e) {

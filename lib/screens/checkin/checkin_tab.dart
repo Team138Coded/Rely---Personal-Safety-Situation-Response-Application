@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:relyapp/services/checkin_service.dart';
+import 'package:relyapp/services/sms_sender_background.dart';
 
 class CheckInTab extends StatefulWidget {
   const CheckInTab({super.key, required this.onTriggerSos});
@@ -35,6 +36,9 @@ class _CheckInTabState extends State<CheckInTab> {
   Future<void> _startTimer() async {
     setState(() => _isStarting = true);
     try {
+      // Ask for the background-SMS permission while the user is enabling the
+      // Check-In safeguard so expiry alerts never wait on a manual tap.
+      await SmsSenderBackground.instance.requestPermissions();
       await _checkInService.startTimer(
         duration: _selectedSeconds,
         note: _noteController.text,
@@ -268,11 +272,12 @@ class _CheckInTabState extends State<CheckInTab> {
         ? _checkInService.graceRemainingSeconds
         : _checkInService.remainingSeconds;
     final progress = (remaining / total).clamp(0.0, 1.0);
+    final isCritical = inGrace || remaining <= 30;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
       children: [
-        if (inGrace)
+        if (isCritical)
           Container(
             width: double.infinity,
             margin: const EdgeInsets.only(bottom: 20),
@@ -283,7 +288,9 @@ class _CheckInTabState extends State<CheckInTab> {
               border: Border.all(color: const Color(0xFFFF1E00), width: 1.5),
             ),
             child: Text(
-              'ARE YOU SAFE? Confirm within $remaining s or Emergency SOS will trigger automatically!',
+              inGrace
+                  ? 'ARE YOU SAFE? Confirm within $remaining s or Emergency SOS will trigger automatically!'
+                  : 'FINAL $remaining s — press I\'M SAFE now or an emergency alert will be sent automatically.',
               textAlign: TextAlign.center,
               style: GoogleFonts.montserrat(
                 color: Colors.white,
@@ -369,7 +376,7 @@ class _CheckInTabState extends State<CheckInTab> {
         const SizedBox(height: 24),
         SizedBox(
           width: double.infinity,
-          height: 54,
+          height: 62,
           child: ElevatedButton.icon(
             onPressed: () async {
               await _checkInService.confirmSafe();
@@ -380,50 +387,56 @@ class _CheckInTabState extends State<CheckInTab> {
                 ),
               );
             },
-            icon: const Icon(Icons.check_circle),
+            icon: const Icon(Icons.check_circle, size: 26),
             label: Text(
-              "I'M SAFE — CONFIRM CHECK-IN",
+              "I'M SAFE",
               style: GoogleFonts.montserrat(
                 fontWeight: FontWeight.w800,
-                letterSpacing: 0.4,
+                fontSize: 17,
+                letterSpacing: 0.6,
               ),
             ),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green.shade700,
+              backgroundColor: const Color(0xFF1B9C4B),
+              foregroundColor: Colors.white,
+              shape: const StadiumBorder(),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          height: 62,
+          child: ElevatedButton.icon(
+            onPressed: () async {
+              await _checkInService.escalateToEmergency();
+            },
+            icon: const Icon(Icons.warning_amber_rounded, size: 26),
+            label: Text(
+              'ESCALATE EMERGENCY',
+              style: GoogleFonts.montserrat(
+                fontWeight: FontWeight.w800,
+                fontSize: 16,
+                letterSpacing: 0.6,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF1E00),
               foregroundColor: Colors.white,
               shape: const StadiumBorder(),
             ),
           ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => _checkInService.cancelTimer(),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white70,
-                  side: const BorderSide(color: Colors.white24),
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: const Text('Cancel Timer'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: ElevatedButton(
-                onPressed: widget.onTriggerSos,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFF1E00),
-                  foregroundColor: Colors.white,
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                child: const Text('Trigger SOS'),
-              ),
-            ),
-          ],
+        OutlinedButton(
+          onPressed: () => _checkInService.cancelTimer(),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white70,
+            side: const BorderSide(color: Colors.white24),
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(vertical: 14),
+          ),
+          child: const Text('Cancel Timer'),
         ),
       ],
     );
