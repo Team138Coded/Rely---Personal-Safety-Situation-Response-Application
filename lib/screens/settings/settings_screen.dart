@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:relyapp/screens/settings/duress_lock_screen.dart';
+import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/settings_service.dart';
 import 'package:relyapp/utils/validators.dart';
 
@@ -15,15 +16,19 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final SettingsService _settingsService = SettingsService();
+  final EmergencyService _emergencyService = EmergencyService();
   final _emergencyNumberCtrl = TextEditingController();
   final _normalPinCtrl = TextEditingController();
   final _duressPinCtrl = TextEditingController();
+  final _demoTestNumberCtrl = TextEditingController();
   final GlobalKey _sosSectionKey = GlobalKey();
   final GlobalKey _duressSectionKey = GlobalKey();
+  final GlobalKey _demoSectionKey = GlobalKey();
 
   AppSettings _settings = const AppSettings();
   bool _loading = true;
   bool _saving = false;
+  bool _sendingTestSms = false;
 
   @override
   void initState() {
@@ -39,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _emergencyNumberCtrl.text = loaded.emergencyNumber;
       _normalPinCtrl.text = loaded.normalPin;
       _duressPinCtrl.text = loaded.duressPin;
+      _demoTestNumberCtrl.text = loaded.demoTestNumber;
       _loading = false;
     });
 
@@ -46,6 +52,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _scrollToSection(_duressSectionKey);
     } else if (widget.initialSection == 'sos') {
       _scrollToSection(_sosSectionKey);
+    } else if (widget.initialSection == 'demo') {
+      _scrollToSection(_demoSectionKey);
     }
   }
 
@@ -93,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? '1234'
           : _normalPinCtrl.text.trim(),
       duressPin: _duressPinCtrl.text.trim(),
+      demoTestNumber: _demoTestNumberCtrl.text.trim(),
     );
     await _settingsService.save(updated);
     if (!mounted) return false;
@@ -108,11 +117,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  Future<void> _sendTestLocationSms() async {
+    if (_sendingTestSms) return;
+    setState(() => _sendingTestSms = true);
+
+    final updated = _settings.copyWith(
+      demoTestNumber: _demoTestNumberCtrl.text.trim(),
+    );
+    await _settingsService.save(updated);
+    if (mounted) setState(() => _settings = updated);
+
+    final target = await _emergencyService.sendTestLocationSms();
+    if (!mounted) return;
+    setState(() => _sendingTestSms = false);
+    _showMessage(
+      target == null
+          ? 'Add a Demo Test Phone Number or an emergency contact first'
+          : 'Opening location SMS to $target',
+    );
+  }
+
   @override
   void dispose() {
     _emergencyNumberCtrl.dispose();
     _normalPinCtrl.dispose();
     _duressPinCtrl.dispose();
+    _demoTestNumberCtrl.dispose();
     super.dispose();
   }
 
@@ -126,6 +156,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title: Text(switch (widget.initialSection) {
           'duress' => 'Duress PIN & Security',
           'sos' => 'Emergency SOS Settings',
+          'demo' => 'Demo / Test Mode',
           _ => 'Safety & App Settings',
         }, style: GoogleFonts.montserrat(fontWeight: FontWeight.w700)),
       ),
@@ -227,6 +258,81 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onChanged: (v) => setState(
                             () => _settings = _settings.copyWith(
                               soundAlertsEnabled: v,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                _SectionHeader('DEMO / TEST MODE'),
+                Card(
+                  key: _demoSectionKey,
+                  color: const Color(0xFF161616),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            'Demo / Test Mode',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Redirect 1122, 15, 911 and SOS helplines to your test number instead of real emergency services.',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white60,
+                              fontSize: 12,
+                            ),
+                          ),
+                          activeThumbColor: const Color(0xFFFF1E00),
+                          value: _settings.demoModeEnabled,
+                          onChanged: (v) => setState(
+                            () => _settings = _settings.copyWith(
+                              demoModeEnabled: v,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _demoTestNumberCtrl,
+                          keyboardType: TextInputType.phone,
+                          style: GoogleFonts.montserrat(color: Colors.white),
+                          decoration: const InputDecoration(
+                            labelText: 'Demo Test Phone Number',
+                            hintText: '03001234567',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _sendingTestSms
+                                ? null
+                                : _sendTestLocationSms,
+                            icon: const Icon(Icons.send_to_mobile_outlined),
+                            label: Text(
+                              _sendingTestSms
+                                  ? 'SENDING LOCATION…'
+                                  : 'SEND TEST LOCATION SMS',
+                              style: GoogleFonts.montserrat(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(
+                                color: Color(0xFFFF1E00),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 13),
                             ),
                           ),
                         ),

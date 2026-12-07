@@ -36,6 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedNavIndex = 0;
   UncertaintyFormat _selectedFormat = UncertaintyFormat.call;
   CallScriptLanguage _selectedLanguage = CallScriptLanguage.english;
+  CallerVoice _selectedVoice = CallerVoice.auto;
   bool _generatingResponse = false;
   bool _isSigningOut = false;
   StreamSubscription<AuthState>? _authSubscription;
@@ -115,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
         customText: customText,
         format: _selectedFormat,
         language: _selectedLanguage,
+        voiceGender: _selectedVoice.wire,
       );
       if (!mounted) return;
       await Navigator.of(context).push(
@@ -353,258 +355,492 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Uncertainty Mode Layout - generates realistic fake calls, messages, or reminders
   Widget _buildUncertaintyLayout(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SvgPicture.asset(
-              'assets/vectors/ai.svg',
-              width: 58,
-              height: 58,
-              colorFilter: const ColorFilter.mode(
-                Color(0xFFFF1E00),
-                BlendMode.srcIn,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Uncertainty Mode',
-              style: GoogleFonts.montserrat(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Select a situation type to generate a fake call, message, or reminder',
-              style: GoogleFonts.montserrat(
-                color: Colors.white70,
-                fontSize: 15,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 18),
-            // Format selector (Call / Message / Reminder)
-            SegmentedButton<UncertaintyFormat>(
-              segments: const [
-                ButtonSegment(
-                  value: UncertaintyFormat.call,
-                  icon: Icon(Icons.call, size: 16),
-                  label: Text('Call'),
-                ),
-                ButtonSegment(
-                  value: UncertaintyFormat.message,
-                  icon: Icon(Icons.sms, size: 16),
-                  label: Text('Message'),
-                ),
-                ButtonSegment(
-                  value: UncertaintyFormat.reminder,
-                  icon: Icon(Icons.notifications, size: 16),
-                  label: Text('Reminder'),
-                ),
-              ],
-              selected: {_selectedFormat},
-              style: ButtonStyle(
-                backgroundColor: WidgetStateProperty.resolveWith((states) {
-                  if (states.contains(WidgetState.selected)) {
-                    return const Color(0xFFFF1E00);
-                  }
-                  return const Color(0xFF161616);
-                }),
-                foregroundColor: WidgetStateProperty.all(Colors.white),
-              ),
-              onSelectionChanged: (selection) {
-                setState(() => _selectedFormat = selection.first);
-              },
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildWelcomeHeader(),
+          const SizedBox(height: 18),
+          _buildSectionLabel('Quick Exit', trailing: 'FORMAT'),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: _cardDecoration(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Script language',
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white54,
-                    fontSize: 12,
-                  ),
-                ),
-                _buildLanguageChip('English', CallScriptLanguage.english),
-                _buildLanguageChip('اردو', CallScriptLanguage.urdu),
-              ],
-            ),
-            const Spacer(),
-            if (_generatingResponse)
-              const CircularProgressIndicator(color: Color(0xFFFF1E00))
-            else
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  _buildSituationChip(context, 'Meeting'),
-                  _buildSituationChip(context, 'Unwanted conversation'),
-                  _buildSituationChip(context, 'Family gathering'),
-                  _buildSituationChip(context, 'Unwanted visitor'),
-                  ActionChip(
-                    avatar: const Icon(
-                      Icons.edit,
-                      color: Colors.white,
-                      size: 16,
-                    ),
-                    label: Text(
-                      'Custom...',
-                      style: GoogleFonts.montserrat(
-                        color: Colors.white,
-                        fontSize: 14,
+                Row(
+                  children: [
+                    SvgPicture.asset(
+                      'assets/vectors/ai.svg',
+                      width: 30,
+                      height: 30,
+                      colorFilter: const ColorFilter.mode(
+                        Color(0xFFFF1E00),
+                        BlendMode.srcIn,
                       ),
                     ),
-                    backgroundColor: const Color(0xFF161616),
-                    side: const BorderSide(color: Color(0xFFFF1E00)),
-                    onPressed: _promptCustomSituation,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Uncertainty Mode',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Generate a fake call, message, or reminder',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white60,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: SegmentedButton<UncertaintyFormat>(
+                    segments: const [
+                      ButtonSegment(
+                        value: UncertaintyFormat.call,
+                        icon: Icon(Icons.call, size: 15),
+                        label: Text(
+                          'Call',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.visible,
+                        ),
+                      ),
+                      ButtonSegment(
+                        value: UncertaintyFormat.message,
+                        icon: Icon(Icons.sms, size: 15),
+                        label: Text(
+                          'Message',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.visible,
+                        ),
+                      ),
+                      ButtonSegment(
+                        value: UncertaintyFormat.reminder,
+                        icon: Icon(Icons.notifications, size: 15),
+                        label: Text(
+                          'Reminder',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.visible,
+                        ),
+                      ),
+                    ],
+                    selected: {_selectedFormat},
+                    style: ButtonStyle(
+                      backgroundColor: WidgetStateProperty.resolveWith((
+                        states,
+                      ) {
+                        if (states.contains(WidgetState.selected)) {
+                          return const Color(0xFFFF1E00);
+                        }
+                        return const Color(0xFF242426);
+                      }),
+                      foregroundColor: WidgetStateProperty.all(Colors.white),
+                      padding: WidgetStateProperty.all(
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      textStyle: WidgetStateProperty.all(
+                        GoogleFonts.montserrat(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    onSelectionChanged: (selection) {
+                      setState(() => _selectedFormat = selection.first);
+                    },
                   ),
-                ],
-              ),
-            const Spacer(),
-            // SOS button - same position on both layouts
-            ElevatedButton.icon(
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          _buildSectionLabel('AI Scenario Generator', trailing: 'SMART'),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: _cardDecoration(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'Script language',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                    _buildLanguageChip('English', CallScriptLanguage.english),
+                    _buildLanguageChip('اردو', CallScriptLanguage.urdu),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'Caller voice',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                    _buildVoiceChip('Auto', CallerVoice.auto),
+                    _buildVoiceChip('Female', CallerVoice.female),
+                    _buildVoiceChip('Male', CallerVoice.male),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (_generatingResponse)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: CircularProgressIndicator(
+                        color: Color(0xFFFF1E00),
+                      ),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _buildSituationChip(context, 'Meeting'),
+                      _buildSituationChip(context, 'Unwanted conversation'),
+                      _buildSituationChip(context, 'Family gathering'),
+                      _buildSituationChip(context, 'Unwanted visitor'),
+                      ActionChip(
+                        avatar: const Icon(
+                          Icons.edit,
+                          color: Color(0xFFFF1E00),
+                          size: 16,
+                        ),
+                        label: Text(
+                          'Custom...',
+                          style: GoogleFonts.montserrat(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                        ),
+                        backgroundColor: const Color(0xFF242426),
+                        side: const BorderSide(color: Color(0xFFFF1E00)),
+                        shape: const StadiumBorder(),
+                        onPressed: _promptCustomSituation,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 52,
+            child: ElevatedButton.icon(
               onPressed: _triggerSosFlow,
               icon: const Icon(Icons.security, size: 20),
-              label: const Text('EMERGENCY SOS'),
+              label: Text(
+                'EMERGENCY SOS',
+                style: GoogleFonts.montserrat(
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
+                ),
+              ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFFF1E00),
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
+                shape: const StadiumBorder(),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+  }
+
+  /// Shared rounded card look from the Figma frames.
+  BoxDecoration _cardDecoration({Color? border}) => BoxDecoration(
+    color: const Color(0xFF161616),
+    borderRadius: BorderRadius.circular(18),
+    border: Border.all(
+      color: border ?? Colors.white.withValues(alpha: 0.08),
+    ),
+  );
+
+  /// "Welcome, {name}!" row plus the Uncertainty/Emergency mode pill.
+  Widget _buildWelcomeHeader() {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Welcome, ${_username.split(' ').first}!',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.montserrat(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Material(
+          color: const Color(0xFF161616),
+          shape: const StadiumBorder(
+            side: BorderSide(color: Color(0xFFFF1E00)),
+          ),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: () {
+              setState(() => _isUncertaintyMode = !_isUncertaintyMode);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _isUncertaintyMode
+                        ? Icons.shield_outlined
+                        : Icons.call_split,
+                    size: 14,
+                    color: const Color(0xFFFF1E00),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _isUncertaintyMode ? 'UNCERTAINTY' : 'EMERGENCY',
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSectionLabel(String title, {String? trailing}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.montserrat(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (trailing != null) ...[
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: const Color(0xFF242426),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              trailing,
+              style: GoogleFonts.montserrat(
+                color: Colors.white60,
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
   /// Emergency Layout - SOS, Check-In, Contacts & Safe Points shortcuts
   Widget _buildEmergencyLayout(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.lock, size: 64, color: Color(0xFFFF1E00)),
-            const SizedBox(height: 16),
-            Text(
-              'Emergency Mode',
-              style: GoogleFonts.montserrat(
-                color: Colors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Quick access to emergency SOS, check-in timer, and nearby safe points',
-              style: GoogleFonts.montserrat(
-                color: Colors.white70,
-                fontSize: 15,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const Spacer(),
-            // Check-in timer card (now wired directly to Check-In tab)
-            Card(
-              color: const Color(0xFFFF1E00),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => setState(() => _selectedNavIndex = 1),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.timer, color: Colors.white, size: 28),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Set Check-In Timer',
-                              style: GoogleFonts.montserrat(
-                                color: Colors.white,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            Text(
-                              'Add a note and timer duration',
-                              style: GoogleFonts.montserrat(
-                                color: Colors.white70,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Icon(Icons.chevron_right, color: Colors.white),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildWelcomeHeader(),
+          const SizedBox(height: 18),
+          _buildSectionLabel('Emergency Mode', trailing: 'ARMED'),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: _cardDecoration(border: const Color(0xFFFF1E00)),
+            child: Row(
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => setState(() => _selectedNavIndex = 2),
-                    icon: const Icon(Icons.people_outline, size: 18),
-                    label: const Text('Contacts'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white24),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF1E00).withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.lock,
+                    color: Color(0xFFFF1E00),
+                    size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => setState(() => _selectedNavIndex = 3),
-                    icon: const Icon(Icons.map_outlined, size: 18),
-                    label: const Text('Safe Points'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white24),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    'Quick access to emergency SOS, check-in timer, and nearby safe points',
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.45,
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 16),
-            // SOS button - same position on both layouts
-            ElevatedButton.icon(
-              onPressed: _triggerSosFlow,
-              icon: const Icon(Icons.security, size: 20),
-              label: const Text('EMERGENCY SOS'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFF1E00),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
+          ),
+          const SizedBox(height: 12),
+          // Check-in timer card (now wired directly to Check-In tab)
+          Card(
+            color: const Color(0xFFFF1E00),
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => setState(() => _selectedNavIndex = 1),
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Row(
+                  children: [
+                    const Icon(Icons.timer, color: Colors.white, size: 28),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Set Check-In Timer',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Add a note and timer duration',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, color: Colors.white),
+                  ],
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => setState(() => _selectedNavIndex = 2),
+                  icon: const Icon(Icons.people_outline, size: 18),
+                  label: Text(
+                    'Contacts',
+                    style: GoogleFonts.montserrat(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white24),
+                    shape: const StadiumBorder(),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => setState(() => _selectedNavIndex = 3),
+                  icon: const Icon(Icons.map_outlined, size: 18),
+                  label: Text(
+                    'Safe Points',
+                    style: GoogleFonts.montserrat(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white24),
+                    shape: const StadiumBorder(),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            height: 52,
+            child: ElevatedButton.icon(
+              onPressed: _triggerSosFlow,
+              icon: const Icon(Icons.security, size: 20),
+              label: Text(
+                'EMERGENCY SOS',
+                style: GoogleFonts.montserrat(
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFFF1E00),
+                foregroundColor: Colors.white,
+                shape: const StadiumBorder(),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -630,6 +866,30 @@ class _HomeScreenState extends State<HomeScreen> {
         color: selected ? const Color(0xFFFF1E00) : Colors.white12,
       ),
       onSelected: (_) => setState(() => _selectedLanguage = language),
+    );
+  }
+
+  /// Build the caller-voice gender selector chip.
+  Widget _buildVoiceChip(String label, CallerVoice voice) {
+    final selected = _selectedVoice == voice;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: GoogleFonts.montserrat(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: const Color(0xFF161616),
+      selectedColor: const Color(0xFFFF1E00),
+      side: BorderSide(
+        color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+      ),
+      onSelected: (_) => setState(() => _selectedVoice = voice),
     );
   }
 
@@ -672,144 +932,163 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildDrawer(BuildContext context) {
     return Drawer(
       backgroundColor: const Color(0xFF161616),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(left: Radius.circular(24)),
+      ),
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
-          UserAccountsDrawerHeader(
-            decoration: const BoxDecoration(color: Color(0xFFFF1E00)),
-            accountName: Text(
-              _username,
-              style: GoogleFonts.montserrat(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 48, 12, 22),
+            decoration: const BoxDecoration(
+              color: Color(0xFFFF1E00),
+              borderRadius: BorderRadius.only(
+                bottomLeft: Radius.circular(26),
+                bottomRight: Radius.circular(26),
               ),
             ),
-            accountEmail: Text(
-              _email.isNotEmpty ? _email : 'Signed in',
-              style: GoogleFonts.montserrat(
-                color: Colors.white70,
-                fontSize: 14,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    SvgPicture.asset(
+                      'assets/vectors/Logo Concept 1 (variable - no text).svg',
+                      width: 28,
+                      height: 28,
+                      colorFilter: const ColorFilter.mode(
+                        Colors.white,
+                        BlendMode.srcIn,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Rely',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close, color: Colors.white),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 26,
+                      backgroundColor: Colors.white,
+                      child: Text(
+                        _initials,
+                        style: GoogleFonts.montserrat(
+                          color: const Color(0xFFFF1E00),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _username,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _email.isNotEmpty ? _email : 'Signed in',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white70,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _drawerSectionLabel('SAFETY'),
+          _drawerTile(Icons.dashboard, 'History and Logs', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const HistoryScreen()),
+            );
+          }),
+          _drawerTile(Icons.person_outline, 'Emergency Contacts', () {
+            Navigator.pop(context);
+            setState(() => _selectedNavIndex = 2);
+          }),
+          _drawerTile(Icons.security, 'Emergency Settings', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsScreen(initialSection: 'sos'),
               ),
-            ),
-            currentAccountPicture: CircleAvatar(
-              backgroundColor: Colors.white,
-              child: Text(
-                _initials,
-                style: GoogleFonts.montserrat(
-                  color: const Color(0xFFFF1E00),
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
+            );
+          }),
+          _drawerTile(Icons.science_outlined, 'Demo / Test Mode', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsScreen(initialSection: 'demo'),
               ),
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.dashboard, color: Color(0xFFFF1E00)),
-            title: Text(
-              'History and Logs',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const HistoryScreen()),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.person_outline, color: Color(0xFFFF1E00)),
-            title: Text(
-              'Emergency Contacts',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              setState(() => _selectedNavIndex = 2);
-            },
-          ),
-          const Divider(height: 1, thickness: 1, color: Colors.white12),
-          ListTile(
-            leading: const Icon(Icons.security, color: Color(0xFFFF1E00)),
-            title: Text(
-              'Emergency Settings',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const SettingsScreen(initialSection: 'sos'),
-                ),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.pin, color: Color(0xFFFF1E00)),
-            title: Text(
-              'Set Duress PIN',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      const SettingsScreen(initialSection: 'duress'),
-                ),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.shield, color: Color(0xFFFF1E00)),
-            title: Text(
-              'PIN Lock Screen',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const DuressLockScreen(),
-                ),
-              );
-            },
-          ),
-          const Divider(height: 1, thickness: 1, color: Colors.white12),
-          ListTile(
-            leading: const Icon(Icons.settings, color: Color(0xFFFF1E00)),
-            title: Text(
-              'General Settings',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.help_outline, color: Color(0xFFFF1E00)),
-            title: Text(
-              'Help',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const HelpScreen()),
-              );
-            },
-          ),
-          const Divider(height: 1, thickness: 1, color: Colors.white12),
-          ListTile(
-            leading: const Icon(Icons.logout, color: Color(0xFFFF1E00)),
-            title: Text(
-              'Logout',
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 16),
-            ),
-            onTap: _logout,
+            );
+          }),
+          _drawerTile(Icons.pin, 'Set Duress PIN', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsScreen(initialSection: 'duress'),
+              ),
+            );
+          }),
+          _drawerTile(Icons.shield, 'PIN Lock Screen', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const DuressLockScreen()),
+            );
+          }),
+          const SizedBox(height: 6),
+          _drawerSectionLabel('PREFERENCES'),
+          _drawerTile(Icons.settings, 'General Settings', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+            );
+          }),
+          _drawerTile(Icons.help_outline, 'Help', () {
+            Navigator.pop(context);
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const HelpScreen()),
+            );
+          }),
+          const SizedBox(height: 6),
+          _drawerSectionLabel('ACCOUNT'),
+          _drawerTile(
+            Icons.logout,
+            'Logout',
+            _logout,
+            iconColor: const Color(0xFFFF5940),
           ),
           Padding(
             padding: const EdgeInsets.all(16.0),
@@ -823,6 +1102,49 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _drawerSectionLabel(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 6),
+      child: Text(
+        title,
+        style: GoogleFonts.montserrat(
+          color: Colors.white38,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.2,
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerTile(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    Color iconColor = const Color(0xFFFF1E00),
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      child: ListTile(
+        shape: const StadiumBorder(),
+        minLeadingWidth: 0,
+        horizontalTitleGap: 10,
+        leading: Icon(icon, color: iconColor, size: 20),
+        title: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.montserrat(
+            color: Colors.white,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        onTap: onTap,
       ),
     );
   }

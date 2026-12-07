@@ -22,6 +22,88 @@ extension CallScriptLanguageDetails on CallScriptLanguage {
   };
 }
 
+/// Voice gender for the synthesized caller. `auto` infers it from the persona.
+enum CallerVoice { auto, male, female }
+
+extension CallerVoiceDetails on CallerVoice {
+  String get wire => switch (this) {
+    CallerVoice.auto => 'auto',
+    CallerVoice.male => 'male',
+    CallerVoice.female => 'female',
+  };
+
+  String get label => switch (this) {
+    CallerVoice.auto => 'Auto',
+    CallerVoice.male => 'Male',
+    CallerVoice.female => 'Female',
+  };
+}
+
+/// Persona-based gender inference so "Abu" never gets a female voice.
+class CallerVoiceResolver {
+  const CallerVoiceResolver._();
+
+  static const _maleKeywords = [
+    'abu',
+    'abbu',
+    'baba',
+    'bhai',
+    'bhaiya',
+    'driver',
+    'sir',
+    'chacha',
+    'nana',
+    'dada',
+    'ali',
+    'ahmed',
+    'hassan',
+    'usman',
+    'bilal',
+    'office',
+    'guard',
+  ];
+
+  static const _femaleKeywords = [
+    'ammi',
+    'ammee',
+    'mama',
+    'mami',
+    'aapi',
+    'api',
+    'baji',
+    'baji',
+    'sister',
+    'khala',
+    'nani',
+    'dadi',
+    'zara',
+    'ayesha',
+    'fatima',
+    'sana',
+  ];
+
+  static CallerVoice fromName(String name) {
+    final lower = name.toLowerCase();
+    if (_femaleKeywords.any(lower.contains)) return CallerVoice.female;
+    if (_maleKeywords.any(lower.contains)) return CallerVoice.male;
+    return CallerVoice.male;
+  }
+
+  static CallerVoice parse(String wire) {
+    return switch (wire.toLowerCase()) {
+      'male' => CallerVoice.male,
+      'female' => CallerVoice.female,
+      _ => CallerVoice.auto,
+    };
+  }
+
+  static CallerVoice resolve(String requested, String callerName) {
+    final parsed = parse(requested);
+    if (parsed != CallerVoice.auto) return parsed;
+    return fromName(callerName);
+  }
+}
+
 class UncertaintyResponse {
   const UncertaintyResponse({
     required this.situation,
@@ -32,6 +114,7 @@ class UncertaintyResponse {
     required this.scriptLines,
     required this.isFromAi,
     this.language = CallScriptLanguage.english,
+    this.voiceGender = 'auto',
   });
 
   final String situation;
@@ -42,6 +125,7 @@ class UncertaintyResponse {
   final List<String> scriptLines;
   final bool isFromAi;
   final CallScriptLanguage language;
+  final String voiceGender;
 }
 
 class _CallerProfile {
@@ -88,57 +172,57 @@ class FallbackResponses {
 
   static const Map<String, List<String>> _englishCallScripts = {
     'meeting': [
-      'Ammi here, beta. Sorry to call suddenly — are you able to talk for a minute?',
-      'The main gate lock is jammed and the keys are stuck inside.',
-      'Please come home as soon as you can. I am waiting by the gate.',
+      'Hey beta, it\'s Ammi. Where are you? Can you talk for a minute?',
+      'The gate lock is stuck and the keys are inside.',
+      'Come home quickly, I\'m waiting at the gate.',
     ],
     'unwanted conversation': [
-      'Bhai, I am outside your building. Where are you?',
-      'I have been waiting for ten minutes and the guard is asking me to move.',
-      'Please come down now, I can only park here for a little while.',
+      'Bhai, I\'m outside your building. Kahan ho tum?',
+      'Ten minutes ho gaye, the guard is asking me to move the car.',
+      'Come down now, I can\'t park here much longer.',
     ],
     'family gathering': [
-      'Abu here. We are all waiting outside the hall.',
-      'The family has already arrived and everyone is asking for you.',
-      'Come out as soon as you can, otherwise we will start without you.',
+      'Beta, Abu here. Everyone is waiting outside the hall.',
+      'The family has arrived and everyone is asking where you are.',
+      'Come out quickly, otherwise we\'ll start without you.',
     ],
     'unwanted visitor': [
-      'Hello, this is Home. There is a delivery rider at the main gate.',
+      'Hello, it\'s from home. There\'s a delivery rider at the main gate.',
       'He says the parcel needs your signature in person.',
-      'Please come downstairs and collect it, I am not opening the gate.',
+      'Come down and collect it, I\'m not opening the gate.',
     ],
     'custom': [
-      "Hey, it's Ali. Something came up at the apartment.",
+      'Hey, it\'s Ali. Something came up at the apartment.',
       'The water pipe is leaking and I need a hand right now.',
-      'Can you head back soon? I am trying to stop the water.',
+      'Can you head back soon? I\'m trying to stop the water.',
     ],
   };
 
   static const Map<String, List<String>> _urduCallScripts = {
     'meeting': [
-      'بیٹا، امی بول رہی ہوں۔ معاف کرنا، ذرا سی بات ہے، ایک منٹ بات کر سکتے ہو؟',
-      'گھر کے مین گیٹ کا تالا پھنس گیا ہے اور چابیاں اندر رہ گئی ہیں۔',
-      'براہ کرم جتنی جلدی ہو سکے گھر آ جاؤ، میں گیٹ کے پاس انتظار کر رہی ہوں۔',
+      'ہیلو بیٹا؟ کدھر ہو تم؟ ذرا جلدی گھر آ جاؤ۔',
+      'گیٹ کا تالا پھنس گیا ہے، چابیاں اندر رہ گئی ہیں۔',
+      'جلدی آ جاؤ بیٹا، میں گیٹ پر کھڑی ہوں۔',
     ],
     'unwanted conversation': [
-      'بھائی، میں تمہاری عمارت کے باہر کھڑا ہوں۔ تم کہاں ہو؟',
-      'میں دس منٹ سے انتظار کر رہا ہوں اور گارڈ مجھے گاڑی ہٹانے کو کہہ رہا ہے۔',
-      'ابھی نیچے آ جاؤ، میں زیادہ دیر یہاں گاڑی نہیں رکھ سکتا۔',
+      'بھائی، میں تمہاری بلڈنگ کے باہر کھڑا ہوں۔ تم کہاں ہو؟',
+      'دس منٹ ہو گئے، گارڈ گاڑی ہٹانے کو کہہ رہا ہے۔',
+      'ابھی نیچے آ جاؤ، زیادہ دیر نہیں رک سکتا۔',
     ],
     'family gathering': [
-      'ابو بول رہے ہیں۔ ہم سب ہال کے باہر تمہارا انتظار کر رہے ہیں۔',
-      'فیملی آ چکی ہے اور سب تمہارے بارے میں پوچھ رہے ہیں۔',
-      'جتنی جلدی ہو سکے باہر آ جاؤ، ورنہ ہم تمہارے بغیر شروع کر دیں گے۔',
+      'ابو بول رہے ہیں بیٹا۔ سب ہال کے باہر تمہارا انتظار کر رہے ہیں۔',
+      'فیملی آ گئی ہے، سب پوچھ رہے ہیں تم کہاں ہو۔',
+      'جلدی باہر آ جاؤ، ورنہ ہم شروع کر دیں گے۔',
     ],
     'unwanted visitor': [
-      'السلام علیکم، گھر سے بات کر رہے ہیں۔ مین گیٹ پر ایک ڈیلیوری رائیڈر کھڑا ہے۔',
-      'وہ کہہ رہا ہے کہ پارسل پر خود دستخط کرنے ہوں گے۔',
-      'براہ کرم نیچے آ کر پارسل لے لو، میں گیٹ نہیں کھول رہی۔',
+      'ہیلو، گھر سے بات ہو رہی ہے۔ مین گیٹ پر ایک ڈیلیوری رائیڈر ہے۔',
+      'کہہ رہا ہے پارسل پر خود دستخط چاہیے۔',
+      'نیچے آ کر پارسل لے لو، گیٹ بند ہے۔',
     ],
     'custom': [
-      'ہیلو، میں علی بول رہا ہوں۔ اپارٹمنٹ میں کچھ مسئلہ ہو گیا ہے۔',
-      'پانی کی پائپ لیک ہو رہی ہے اور مجھے مدد کی ضرورت ہے۔',
-      'کیا تم جلد واپس آ سکتے ہو؟ میں پانی روکنے کی کوشش کر رہا ہوں۔',
+      'ہیلو، علی بول رہا ہوں۔ اپارٹمنٹ میں ذرا مسئلہ ہو گیا ہے۔',
+      'پانی کی پائپ لیک ہو رہی ہے، جلد آؤ۔',
+      'واپس آنے میں کتنی دیر لگے گی؟',
     ],
   };
 
@@ -147,11 +231,13 @@ class FallbackResponses {
     required UncertaintyFormat format,
     String customText = '',
     CallScriptLanguage language = CallScriptLanguage.english,
+    String voiceGender = 'auto',
   }) {
     final key = situation.trim().toLowerCase();
     final profile = _profiles[key] ?? _profiles['custom']!;
     final safeKey = _profiles.containsKey(key) ? key : 'custom';
     final context = customText.trim();
+    final gender = CallerVoiceResolver.resolve(voiceGender, profile.name);
 
     switch (format) {
       case UncertaintyFormat.call:
@@ -175,6 +261,7 @@ class FallbackResponses {
           scriptLines: lines,
           isFromAi: false,
           language: language,
+          voiceGender: gender.wire,
         );
       case UncertaintyFormat.message:
         return UncertaintyResponse(
@@ -194,6 +281,7 @@ class FallbackResponses {
                 ],
           isFromAi: false,
           language: language,
+          voiceGender: gender.wire,
         );
       case UncertaintyFormat.reminder:
         return UncertaintyResponse(
@@ -219,6 +307,7 @@ class FallbackResponses {
                 ],
           isFromAi: false,
           language: language,
+          voiceGender: gender.wire,
         );
     }
   }
@@ -239,6 +328,7 @@ class ResponseService {
     String customText = '',
     UncertaintyFormat format = UncertaintyFormat.call,
     CallScriptLanguage language = CallScriptLanguage.english,
+    String voiceGender = 'auto',
   }) async {
     final sanitizedCustom = customText.trim();
     if (sanitizedCustom.isNotEmpty &&
@@ -251,6 +341,7 @@ class ResponseService {
       format: format,
       customText: sanitizedCustom,
       language: language,
+      voiceGender: voiceGender,
     );
 
     final apiKey = Env.geminiApiKey;
@@ -262,6 +353,7 @@ class ResponseService {
           customText: sanitizedCustom,
           format: format,
           language: language,
+          voiceGender: voiceGender,
         );
         if (aiResult != null) {
           result = aiResult;
@@ -281,12 +373,259 @@ class ResponseService {
     return result;
   }
 
+  /// Generates the caller's next short spoken turn in the live two-way call.
+  ///
+  /// [history] is chronological and alternates between `caller` and `user`
+  /// entries. The reply stays in character, in the scenario language, and is
+  /// deliberately one or two sentences so the subtitle can stay in sync.
+  Future<String?> generateConversationReply({
+    required UncertaintyResponse scenario,
+    required String userTranscript,
+    required List<Map<String, String>> history,
+  }) async {
+    final transcript = userTranscript.trim();
+    if (transcript.isEmpty) return null;
+
+    if (AppValidators.containsPromptInjection(transcript)) {
+      return _conversationFallback(scenario.language);
+    }
+
+    final apiKey = Env.geminiApiKey;
+    if (apiKey != null && apiKey.isNotEmpty) {
+      try {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
+        );
+
+        final languageLabel = scenario.language == CallScriptLanguage.urdu
+            ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
+            : 'casual Pakistani English (Roman Urdu words are fine)';
+
+        final transcriptLines = history
+            .take(12)
+            .map((entry) {
+              final who = entry['role'] == 'user' ? 'USER' : 'CALLER';
+              return '$who: ${entry['text'] ?? ''}';
+            })
+            .join('\n');
+
+        final prompt =
+            '''
+You are role-playing a real phone call for a personal safety app. Stay fully in character.
+Caller persona: ${scenario.callerOrSender}
+Situation / reason for the call: ${scenario.situation}
+${scenario.headline}
+Language: $languageLabel
+
+Conversation so far:
+$transcriptLines
+USER (new): $transcript
+
+Reply as the caller to what the USER just said:
+- 1 or 2 very short spoken sentences, like a real phone call.
+- Natural fillers are welcome ("hmm", "acha", "yaar", "bas", "theek hai").
+- Never narrate, never use quotation marks, emojis, or stage directions.
+- Keep the safety excuse believable and consistent with the situation.
+- If the user says they are coming or ending the call, acknowledge it briefly.
+
+Respond ONLY with valid JSON: {"reply": "your spoken reply"}
+''';
+
+        final response = await _httpClient
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': prompt},
+                    ],
+                  },
+                ],
+                'generationConfig': {
+                  'temperature': 0.9,
+                  'maxOutputTokens': 120,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          final candidates = body['candidates'] as List<dynamic>?;
+          final content =
+              candidates?.isNotEmpty == true
+              ? candidates!.first['content'] as Map<String, dynamic>?
+              : null;
+          final parts = content?['parts'] as List<dynamic>?;
+          final rawText = parts?.isNotEmpty == true
+              ? (parts!.first['text'] ?? '').toString().trim()
+              : '';
+          final cleaned = rawText
+              .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
+              .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
+              .replaceAll(RegExp(r'```$', multiLine: true), '')
+              .trim();
+          if (cleaned.isNotEmpty) {
+            try {
+              final parsed = jsonDecode(cleaned);
+              if (parsed is Map<String, dynamic>) {
+                final reply = _cleanScriptLine(
+                  (parsed['reply'] ?? '').toString(),
+                );
+                if (reply.isNotEmpty) return reply;
+              }
+            } catch (_) {
+              final reply = _cleanScriptLine(cleaned);
+              if (reply.isNotEmpty) return reply;
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to an in-character local reply.
+      }
+    }
+
+    return _conversationFallback(scenario.language);
+  }
+
+  String _conversationFallback(CallScriptLanguage language) {
+    if (language == CallScriptLanguage.urdu) {
+      return 'ہاں بیٹا، جلدی آ جاؤ۔ سب تمہارا انتظار کر رہے ہیں۔';
+    }
+    return 'Haan, jaldi ajao. Sab tumhara wait kar rahe hain.';
+  }
+
+  /// Generates the sender's next SMS reply in the interactive message thread.
+  ///
+  /// [history] contains the whole visible thread in chronological order, with
+  /// `role` set to `caller` (incoming) or `user` (outgoing).
+  Future<String?> generateSmsReply({
+    required UncertaintyResponse scenario,
+    required String userMessage,
+    required List<Map<String, String>> history,
+  }) async {
+    final message = userMessage.trim();
+    if (message.isEmpty) return null;
+
+    if (AppValidators.containsPromptInjection(message)) {
+      return _smsFallback(scenario.language);
+    }
+
+    final apiKey = Env.geminiApiKey;
+    if (apiKey != null && apiKey.isNotEmpty) {
+      try {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
+        );
+
+        final languageLabel = scenario.language == CallScriptLanguage.urdu
+            ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
+            : 'casual Pakistani English with Roman Urdu words allowed';
+
+        final thread = history
+            .take(20)
+            .map((entry) {
+              final who = entry['role'] == 'user' ? 'ME' : 'SENDER';
+              return '$who: ${entry['text'] ?? ''}';
+            })
+            .join('\n');
+
+        final prompt =
+            '''
+You are the sender in a realistic SMS conversation for a personal safety app.
+Sender persona: ${scenario.callerOrSender}
+Situation / reason: ${scenario.situation}
+${scenario.headline}
+Language: $languageLabel
+
+Thread so far:
+$thread
+ME (new): $message
+
+Reply as the SENDER over SMS:
+- 1 or 2 short casual text messages.
+- Match the sender's persona and keep the safety excuse consistent.
+- Everyday texting tone, no quotation marks, no emojis, no narration.
+- If I say I am on my way or ending the chat, acknowledge briefly.
+
+Respond ONLY with valid JSON: {"reply": "your SMS reply"}
+''';
+
+        final response = await _httpClient
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': prompt},
+                    ],
+                  },
+                ],
+                'generationConfig': {
+                  'temperature': 0.9,
+                  'maxOutputTokens': 120,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          final candidates = body['candidates'] as List<dynamic>?;
+          final content =
+              candidates?.isNotEmpty == true
+              ? candidates!.first['content'] as Map<String, dynamic>?
+              : null;
+          final parts = content?['parts'] as List<dynamic>?;
+          final rawText = parts?.isNotEmpty == true
+              ? (parts!.first['text'] ?? '').toString().trim()
+              : '';
+          final cleaned = rawText
+              .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
+              .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
+              .replaceAll(RegExp(r'```$', multiLine: true), '')
+              .trim();
+          if (cleaned.isNotEmpty) {
+            try {
+              final parsed = jsonDecode(cleaned);
+              if (parsed is Map<String, dynamic>) {
+                final reply = _cleanScriptLine(
+                  (parsed['reply'] ?? '').toString(),
+                );
+                if (reply.isNotEmpty) return reply;
+              }
+            } catch (_) {
+              final reply = _cleanScriptLine(cleaned);
+              if (reply.isNotEmpty) return reply;
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to an in-character local reply.
+      }
+    }
+
+    return _smsFallback(scenario.language);
+  }
+
+  String _smsFallback(CallScriptLanguage language) {
+    if (language == CallScriptLanguage.urdu) {
+      return 'ٹھیک ہے، میں انتظار کر رہا ہوں۔ جلدی آ جاؤ۔';
+    }
+    return 'Theek hai, main wait kar raha hoon. Jaldi ajao.';
+  }
+
   Future<UncertaintyResponse?> _fetchFromGemini({
     required String apiKey,
     required String situation,
     required String customText,
     required UncertaintyFormat format,
     required CallScriptLanguage language,
+    required String voiceGender,
   }) async {
     final uri = Uri.parse(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
@@ -299,17 +638,27 @@ class ResponseService {
     };
 
     final languageLabel = language == CallScriptLanguage.urdu
-        ? 'natural conversational Urdu written in Urdu (Arabic) script'
-        : 'natural Pakistani English';
+        ? 'everyday spoken Pakistani Urdu, written in Urdu (Arabic) script'
+        : 'natural, casual Pakistani English';
+
+    final voiceHint = switch (CallerVoiceResolver.parse(voiceGender)) {
+      CallerVoice.male => 'The caller is male — use a male persona/name.',
+      CallerVoice.female => 'The caller is female — use a female persona/name.',
+      CallerVoice.auto =>
+        'Choose a persona whose gender is obvious from the name (Ammi = female, Abu = male).',
+    };
 
     final formatInstructions = switch (format) {
       UncertaintyFormat.call =>
-        'scriptLines must contain only the caller\'s spoken words — 2 or 3 short, natural sentences. '
+        'scriptLines must contain only the caller\'s spoken words as 2–4 very short turns '
+            '(1–2 sentences each), exactly like a real phone call. '
+            'Use natural fillers and pauses such as "hmm", "acha", "yaar", "bas", "..." where they fit. '
+            'Never write a formal announcement, speech, monologue, or textbook sentence. '
             'Never include the user\'s replies, stage directions, quotation marks, or emojis. '
-            'The caller should sound like a close family member or friend calling with a believable reason.',
+            'The caller must sound like a close family member or friend calling for a believable reason.',
       UncertaintyFormat.message =>
-        'scriptLines must contain the message body as 2 short, natural sentences. '
-            'Do not add quotation marks or emojis.',
+        'scriptLines must contain the sender\'s SMS messages as 2–3 short, casual chat bubbles. '
+            'Use everyday texting tone (not formal). Do not add quotation marks or emojis.',
       UncertaintyFormat.reminder =>
         'scriptLines must contain 1–2 short reminder lines with a clear reason and urgency. '
             'Do not add quotation marks or emojis.',
@@ -321,9 +670,19 @@ class ResponseService {
       UncertaintyFormat.reminder => 'phoneOrSubtitle must be "Reminder • Now".',
     };
 
+    final urduStyleRule = language == CallScriptLanguage.urdu
+        ? '''
+- Urdu style: write exactly how a Pakistani family member actually talks on the phone, not literary Urdu.
+  Good example: "ہیلو؟ کدھر رہ گئے ہو، جلدی گھر آ جاؤ، سب انتظار کر رہے ہیں۔"
+  Bad example: "براہ کرم فوری طور پر گھر تشریف لائیں، ہم آپ کے منتظر ہیں۔"
+  Prefer words like: ہاں، ارے، او، بس، تو، ذرا، ابھی، جلد، ٹھیک ہے. Use commas and "..." for natural pauses.'''
+        : '''
+- English style: casual Pakistani English text-speak, e.g. "Hey, kahan ho? Jaldi ghar ajao, sab wait kar rahe hain."
+  Avoid formal phrases like "Please kindly proceed" or long monologues.''';
+
     final prompt =
         '''
-You write believable, calm, polite exit scripts for a personal safety app so the user can leave an uncomfortable situation naturally.
+You write believable, calm exit scripts for a personal safety app so the user can leave an uncomfortable situation naturally.
 Situation: $situation
 Format: $formatLabel
 Language: $languageLabel
@@ -331,7 +690,9 @@ Optional user context: ${customText.isEmpty ? 'None' : customText}
 
 Requirements:
 - Use a realistic close-contact identity such as Ammi, Bhai, Abu, Home, Khala, Ali, or Office.
-- Keep the language simple, conversational, and safe for text-to-speech.
+- $voiceHint
+- Keep every line short, spoken, and safe for text-to-speech.
+$urduStyleRule
 - $formatInstructions
 - $phoneInstruction
 - headline must be a short, realistic 4–8 word reason.
@@ -397,18 +758,24 @@ Respond ONLY with valid JSON matching this exact schema:
       format: format,
       customText: customText,
       language: language,
+      voiceGender: voiceGender,
     );
 
     final rawPhone = (parsed['phoneOrSubtitle'] ?? fallback.phoneOrSubtitle)
         .toString()
         .trim();
+    final callerName = (parsed['callerOrSender'] ?? fallback.callerOrSender)
+        .toString()
+        .trim();
+    final resolvedGender = CallerVoiceResolver.resolve(
+      voiceGender,
+      callerName,
+    );
 
     return UncertaintyResponse(
       situation: situation,
       format: format,
-      callerOrSender: (parsed['callerOrSender'] ?? fallback.callerOrSender)
-          .toString()
-          .trim(),
+      callerOrSender: callerName,
       phoneOrSubtitle: format == UncertaintyFormat.call
           ? _normalizeCallNumber(rawPhone)
           : rawPhone,
@@ -416,6 +783,7 @@ Respond ONLY with valid JSON matching this exact schema:
       scriptLines: lines,
       isFromAi: true,
       language: language,
+      voiceGender: resolvedGender.wire,
     );
   }
 

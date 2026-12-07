@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_callkit_incoming/entities/entities.dart';
@@ -7,6 +9,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:relyapp/services/call_audio_service.dart';
 import 'package:relyapp/services/call_kit_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 /// Displays an Uncertainty Mode generated response in a realistic format:
 /// Incoming Call (native dialer + in-call audio), Message, or Reminder.
@@ -21,18 +25,27 @@ class FakeResponseScreen extends StatefulWidget {
 
 class _FakeResponseScreenState extends State<FakeResponseScreen>
     with SingleTickerProviderStateMixin {
-  static const _callBackground = Color(0xFF0B1015);
-  static const _callSurface = Color(0xFF151D25);
-  static const _acceptGreen = Color(0xFF2ECC71);
-  static const _declineRed = Color(0xFFE5484D);
-  static const _incomingBlue = Color(0xFF3B82F6);
+  // Authentic Google Phone / Redmi 13 warm dark charcoal palette
+  static const _callBackground = Color(0xFF1C1917);
+  static const _callBackgroundTop = Color(0xFF231F1D);
+  static const _callSurface = Color(0xFF2E2926);
+  static const _callSurfaceSubtle = Color(0xFF26211E);
+  static const _activePeach = Color(0xFFF5D8C8);
+  static const _textPrimary = Color(0xFFF2ECE9);
+  static const _textSecondary = Color(0xFFC2B7B0);
+  static const _simTeal = Color(0xFF6BC4D4);
+  static const _answerGreen = Color(0xFF2E8B57);
+  static const _endCallCoral = Color(0xFFE25B53);
 
   late final AnimationController _pulseController;
   final CallKitService _callKit = CallKitService();
   final CallAudioService _audio = CallAudioService();
+  final ResponseService _responseService = ResponseService();
+  final SpeechToText _speech = SpeechToText();
 
   Timer? _callTimer;
   Timer? _connectDelay;
+  Timer? _listenTimeout;
   StreamSubscription<CallEvent?>? _callKitEvents;
 
   String? _callId;
@@ -43,9 +56,26 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   bool _callerFinished = false;
   bool _isMuted = false;
   bool _isSpeaker = false;
+  bool _showKeypad = false;
+  bool _showMoreSheet = false;
   bool _isLeaving = false;
+  bool _speechInitialized = false;
+  bool _speechAvailable = false;
+  bool _isListening = false;
+  bool _awaitingUserTurn = false;
+  bool _speechFailureNotified = false;
   int _callSeconds = 0;
   int _activeLine = -1;
+  int _replyActive = -1;
+  double _swipeDragOffset = 0.0;
+  String _dtmfDigits = '';
+  String _liveTranscript = '';
+  List<String> _replyScript = const [];
+  final List<Map<String, String>> _conversation = [];
+  final TextEditingController _smsController = TextEditingController();
+  final ScrollController _smsScrollController = ScrollController();
+  final List<_SmsEntry> _smsMessages = [];
+  bool _smsTyping = false;
 
   @override
   void initState() {
@@ -58,6 +88,12 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     if (widget.response.format == UncertaintyFormat.call) {
       _pulseController.repeat(reverse: true);
       unawaited(_startIncomingCall());
+    } else if (widget.response.format == UncertaintyFormat.message) {
+      _smsMessages.addAll(
+        widget.response.scriptLines.map(
+          (line) => _SmsEntry(text: line, outgoing: false),
+        ),
+      );
     }
   }
 
@@ -65,8 +101,15 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   void dispose() {
     _callTimer?.cancel();
     _connectDelay?.cancel();
+    _listenTimeout?.cancel();
     _callKitEvents?.cancel();
     _pulseController.dispose();
+    _smsController.dispose();
+    _smsScrollController.dispose();
+
+    if (_isListening) {
+      unawaited(_speech.stop());
+    }
 
     final id = _callId;
     if (id != null && !_isLeaving) {
@@ -138,7 +181,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     if (_callAccepted || _isLeaving) return;
 
     _pulseController.stop();
-    unawaited(_audio.stopRinging());
+    // Cut the ringtone first so it never overlaps the first spoken line.
+    await _audio.stopRinging();
     // Warm up browsers' audio + speech engines while the tap gesture is active.
     unawaited(_audio.primeForUserGesture());
     unawaited(HapticFeedback.mediumImpact());
@@ -149,6 +193,9 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       _activeLine = -1;
     });
     _startCallTimer();
+    // Ask for microphone/speech permission while the answer tap is still a
+    // fresh user gesture so the two-way turn can start right after the script.
+    unawaited(_initSpeech());
 
     final id = _callId;
     if (id != null) {
@@ -178,6 +225,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       language: widget.response.language,
       speaker: _isSpeaker,
       muted: _isMuted,
+      voiceGender: widget.response.voiceGender,
+      callerName: widget.response.callerOrSender,
       onLineStarted: (index, _) {
         if (!mounted) return;
         setState(() => _activeLine = index);
@@ -185,8 +234,311 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       onFinished: () {
         if (!mounted) return;
         setState(() => _callerFinished = true);
+        _onCallerTurnFinished();
       },
     );
+  }
+
+  String get _speechLocale =>
+      widget.response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
+
+  Future<void> _initSpeech() async {
+    if (_speechInitialized) return;
+    try {
+      _speechAvailable = await _speech.initialize(
+        onStatus: _handleSpeechStatus,
+        onError: (error) {
+          debugPrint('Two-way call speech error: ${error.errorMsg}');
+          _handleSpeechFailure();
+        },
+      );
+    } catch (e) {
+      debugPrint('Two-way call speech unavailable: $e');
+      _speechAvailable = false;
+    }
+    _speechInitialized = true;
+    if (!mounted) return;
+    setState(() {});
+    if (!_speechAvailable) _handleSpeechFailure();
+  }
+
+  void _handleSpeechStatus(String status) {
+    if (!mounted) return;
+    if (status == 'done' || status == 'notListening') {
+      if (_isListening && _liveTranscript.trim().isEmpty) {
+        setState(() {
+          _isListening = false;
+          _awaitingUserTurn = true;
+        });
+      }
+    }
+  }
+
+  void _handleSpeechFailure() {
+    if (!mounted || _isLeaving) return;
+    _listenTimeout?.cancel();
+    setState(() {
+      _isListening = false;
+      _awaitingUserTurn = true;
+    });
+    if (!_speechFailureNotified) {
+      _speechFailureNotified = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Voice reply is unavailable here. Type your reply instead.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Called whenever the caller finishes a turn. The user now speaks, unless
+  /// they muted the call or speech recognition is unavailable.
+  void _onCallerTurnFinished() {
+    if (!mounted || _isLeaving || !_callAccepted) return;
+
+    if (_isMuted) {
+      setState(() => _awaitingUserTurn = true);
+      return;
+    }
+
+    if (!_speechAvailable) {
+      setState(() => _awaitingUserTurn = true);
+      return;
+    }
+
+    // Browsers only allow the microphone from a direct user gesture, so Web
+    // waits for the "Speak reply" tap instead of auto-starting recognition.
+    if (kIsWeb) {
+      setState(() => _awaitingUserTurn = true);
+      return;
+    }
+
+    unawaited(_startListening());
+  }
+
+  Future<void> _startListening() async {
+    if (!mounted || _isLeaving || !_callAccepted || _isMuted) return;
+    if (!_speechInitialized) await _initSpeech();
+    if (!_speechAvailable) return;
+
+    setState(() {
+      _isListening = true;
+      _awaitingUserTurn = false;
+      _liveTranscript = '';
+      _replyScript = const [];
+      _replyActive = -1;
+      _activeLine = -1;
+      _callerFinished = false;
+    });
+
+    try {
+      await _speech.listen(
+        onResult: _handleSpeechResult,
+        listenOptions: SpeechListenOptions(
+          localeId: _speechLocale,
+          listenFor: const Duration(seconds: 8),
+          pauseFor: const Duration(seconds: 3),
+          partialResults: true,
+          cancelOnError: true,
+          listenMode: ListenMode.confirmation,
+        ),
+      );
+    } catch (e) {
+      debugPrint('Two-way call listen failed: $e');
+      _handleSpeechFailure();
+      return;
+    }
+
+    _listenTimeout?.cancel();
+    _listenTimeout = Timer(const Duration(seconds: 10), () {
+      if (!mounted || !_isListening) return;
+      unawaited(_speech.stop());
+      setState(() {
+        _isListening = false;
+        _awaitingUserTurn = true;
+      });
+    });
+  }
+
+  void _handleSpeechResult(SpeechRecognitionResult result) {
+    if (!mounted) return;
+    final text = result.recognizedWords.trim();
+    if (text.isEmpty) return;
+
+    setState(() => _liveTranscript = text);
+
+    if (result.finalResult) {
+      _listenTimeout?.cancel();
+      unawaited(_stopListeningAndReply(text));
+    }
+  }
+
+  Future<void> _stopListeningAndReply(String transcript) async {
+    try {
+      await _speech.stop();
+    } catch (_) {
+      // Ignore recognizer shutdown races.
+    }
+    if (!mounted || _isLeaving) return;
+    setState(() {
+      _isListening = false;
+      _liveTranscript = '';
+      _awaitingUserTurn = false;
+    });
+    await _handleUserUtterance(transcript);
+  }
+
+  Future<void> _handleUserUtterance(String transcript) async {
+    final text = transcript.trim();
+    if (text.isEmpty || _isLeaving || !_callAccepted) return;
+
+    unawaited(HapticFeedback.selectionClick());
+    _conversation.add({'role': 'user', 'text': text});
+    setState(() {
+      _awaitingUserTurn = false;
+      _isListening = false;
+      _replyScript = const [];
+      _replyActive = -1;
+      _activeLine = -1;
+      _callerFinished = false;
+    });
+
+    final reply = await _responseService.generateConversationReply(
+      scenario: widget.response,
+      userTranscript: text,
+      history: List<Map<String, String>>.from(_conversation),
+    );
+
+    if (!mounted || _isLeaving) return;
+
+    final safeReply = (reply ?? '').trim();
+    if (safeReply.isEmpty) {
+      setState(() => _awaitingUserTurn = true);
+      return;
+    }
+
+    _conversation.add({'role': 'caller', 'text': safeReply});
+    final sentences = safeReply
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .split(RegExp(r'(?<=[.!?۔؟])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    setState(() {
+      _replyScript = sentences.isEmpty ? [safeReply] : sentences;
+      _replyActive = -1;
+    });
+
+    await _audio.speakReplyText(
+      safeReply,
+      onSentenceStarted: (index, _) {
+        if (!mounted) return;
+        setState(() => _replyActive = index);
+      },
+      onFinished: () {
+        if (!mounted) return;
+        setState(() {
+          _replyScript = const [];
+          _replyActive = -1;
+        });
+        _onCallerTurnFinished();
+      },
+    );
+  }
+
+  Future<void> _promptTextReply() async {
+    final controller = TextEditingController();
+    final submitted = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _callSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Type your reply',
+              style: GoogleFonts.roboto(
+                color: _textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'The caller will answer out loud and on screen.',
+              style: GoogleFonts.roboto(color: _textSecondary, fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              style: GoogleFonts.roboto(color: _textPrimary),
+              cursorColor: _activePeach,
+              decoration: InputDecoration(
+                hintText: widget.response.language == CallScriptLanguage.urdu
+                    ? 'اپنا جواب لکھیں…'
+                    : 'Type your reply…',
+                hintStyle: GoogleFonts.roboto(color: _textSecondary),
+                filled: true,
+                fillColor: _callSurfaceSubtle,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              onSubmitted: (value) => Navigator.of(sheetContext).pop(value),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    child: Text(
+                      'Cancel',
+                      style: GoogleFonts.roboto(color: _textSecondary),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _activePeach,
+                      foregroundColor: _callBackground,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    onPressed: () =>
+                        Navigator.of(sheetContext).pop(controller.text),
+                    child: Text(
+                      'Send',
+                      style: GoogleFonts.roboto(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (submitted != null && submitted.trim().isNotEmpty) {
+      await _handleUserUtterance(submitted);
+    }
   }
 
   void _startCallTimer() {
@@ -206,6 +558,15 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
     _callTimer?.cancel();
     _connectDelay?.cancel();
+    _listenTimeout?.cancel();
+
+    if (_isListening) {
+      try {
+        await _speech.stop();
+      } catch (_) {
+        // Ignore recognizer shutdown races.
+      }
+    }
 
     await _audio.stop();
 
@@ -222,6 +583,23 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   Future<void> _toggleMute() async {
     final next = !_isMuted;
     setState(() => _isMuted = next);
+
+    if (next) {
+      // Mute pauses both the caller audio and the listening turn.
+      _listenTimeout?.cancel();
+      if (_isListening) {
+        try {
+          await _speech.stop();
+        } catch (_) {
+          // Ignore recognizer shutdown races.
+        }
+      }
+      setState(() {
+        _isListening = false;
+        _awaitingUserTurn = true;
+      });
+    }
+
     await _audio.setMuted(next);
 
     final id = _callId;
@@ -254,7 +632,11 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   String _displayPhone(String raw) {
     final afterBullet = raw.split('•').last.trim();
-    return afterBullet.isNotEmpty ? afterBullet : raw.trim();
+    final number = afterBullet.isNotEmpty ? afterBullet : raw.trim();
+    if (number.toLowerCase().startsWith('mobile')) {
+      return number;
+    }
+    return 'Mobile $number';
   }
 
   String? _dialableNumber(String raw) {
@@ -263,23 +645,29 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   String get _captionText {
-    if (_callerFinished) {
-      return '${widget.response.callerOrSender} has finished speaking. '
-          'You can end the call when you are ready.';
+    if (_isListening) {
+      return _liveTranscript.isEmpty
+          ? 'Listening… speak your reply now.'
+          : _liveTranscript;
     }
-    if (_isMuted) return 'Muted — caller audio is paused.';
+    if (_replyActive >= 0 && _replyActive < _replyScript.length) {
+      return _replyScript[_replyActive];
+    }
+    if (_awaitingUserTurn) {
+      return _isMuted
+          ? 'Muted — unmute or type your reply'
+          : 'Your turn — speak or type a reply';
+    }
+    if (_callerFinished) {
+      return '${widget.response.callerOrSender} has finished speaking.';
+    }
+    if (_isMuted) return 'Muted — caller audio paused';
     final lines = widget.response.scriptLines;
     if (_activeLine >= 0 && _activeLine < lines.length) {
       return lines[_activeLine];
     }
-    if (_isConnecting) return 'Connecting securely…';
-    return 'Caller audio is starting…';
-  }
-
-  String get _statusText {
-    if (_isConnecting) return 'CONNECTING • MOBILE';
-    if (_callerFinished) return 'CONNECTED • CALL ENDED';
-    return 'CONNECTED • MOBILE';
+    if (_isConnecting) return 'Connecting…';
+    return 'Call audio starting…';
   }
 
   @override
@@ -292,24 +680,25 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildCallUI(BuildContext context) {
-    final accent = _callAccepted ? _acceptGreen : _incomingBlue;
-
     return Scaffold(
       backgroundColor: _callBackground,
       body: Stack(
         children: [
-          Positioned.fill(child: _DialerBackground(accent: accent)),
+          const Positioned.fill(child: _DialerBackground()),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(22, 8, 22, 22),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
               child: Column(
                 children: [
-                  _buildCallTopBar(),
                   Expanded(
                     child: _callAccepted
                         ? _buildInCallBody()
                         : _buildIncomingBody(),
                   ),
+                  if (_callAccepted && _showKeypad) ...[
+                    _buildInCallKeypadPanel(),
+                    const SizedBox(height: 16),
+                  ],
                   _callAccepted
                       ? _buildInCallControls()
                       : _buildIncomingControls(),
@@ -317,45 +706,48 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
               ),
             ),
           ),
+          if (_callAccepted && _showMoreSheet)
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => setState(() => _showMoreSheet = false),
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  alignment: Alignment.bottomCenter,
+                  child: GestureDetector(
+                    onTap: () {},
+                    child: _buildMoreOverlayPanel(),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildCallTopBar() {
-    return SizedBox(
-      height: 48,
-      child: Row(
+  Widget _buildSimCaption(String prefix) {
+    return Text.rich(
+      TextSpan(
         children: [
-          Text(
-            _callAccepted ? 'ONGOING CALL' : 'INCOMING CALL',
-            style: GoogleFonts.montserrat(
-              color: Colors.white.withValues(alpha: 0.54),
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.5,
+          TextSpan(
+            text: '$prefix ',
+            style: GoogleFonts.roboto(
+              color: _textSecondary,
+              fontSize: 15,
+              fontWeight: FontWeight.w400,
             ),
           ),
-          const Spacer(),
-          if (_callAccepted)
-            IconButton(
-              tooltip: 'Caller script',
-              onPressed: _showScriptSheet,
-              icon: const Icon(Icons.subtitles_outlined, size: 21),
-              color: Colors.white.withValues(alpha: 0.72),
-            )
-          else
-            Text(
-              'SIM 1',
-              style: GoogleFonts.montserrat(
-                color: Colors.white.withValues(alpha: 0.4),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 1.1,
-              ),
+          TextSpan(
+            text: 'SIM 1',
+            style: GoogleFonts.roboto(
+              color: _simTeal,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
             ),
+          ),
         ],
       ),
+      textAlign: TextAlign.center,
     );
   }
 
@@ -364,60 +756,37 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
     return Column(
       children: [
-        const Spacer(flex: 2),
-        ScaleTransition(
-          scale: Tween<double>(begin: 0.97, end: 1.04).animate(
-            CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-          ),
-          child: _CallerAvatar(
-            name: response.callerOrSender,
-            size: 124,
-            showRings: true,
-          ),
-        ),
-        const SizedBox(height: 30),
-        Text(
-          response.callerOrSender,
-          textAlign: TextAlign.center,
-          style: GoogleFonts.montserrat(
-            color: Colors.white,
-            fontSize: 32,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.4,
+        const SizedBox(height: 28),
+        _buildSimCaption('Call via'),
+        const SizedBox(height: 16),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            response.callerOrSender,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.roboto(
+              color: _textPrimary,
+              fontSize: 38,
+              fontWeight: FontWeight.w400,
+              letterSpacing: -0.3,
+              height: 1.15,
+            ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Text(
           _displayPhone(response.phoneOrSubtitle),
           textAlign: TextAlign.center,
-          style: GoogleFonts.montserrat(
-            color: Colors.white.withValues(alpha: 0.62),
+          style: GoogleFonts.roboto(
+            color: _textSecondary,
             fontSize: 16,
             fontWeight: FontWeight.w400,
-            letterSpacing: 0.3,
+            letterSpacing: 0.15,
           ),
         ),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.phone_in_talk_outlined,
-              size: 14,
-              color: _incomingBlue.withValues(alpha: 0.9),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              'Incoming mobile call',
-              style: GoogleFonts.montserrat(
-                color: Colors.white.withValues(alpha: 0.42),
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        const Spacer(flex: 3),
+        const Spacer(),
       ],
     );
   }
@@ -427,117 +796,627 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
     return Column(
       children: [
-        const Spacer(flex: 1),
-        _CallerAvatar(name: response.callerOrSender, size: 92),
         const SizedBox(height: 18),
+        _buildSimCaption('Calling via'),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            response.callerOrSender,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.roboto(
+              color: _textPrimary,
+              fontSize: 34,
+              fontWeight: FontWeight.w400,
+              letterSpacing: -0.3,
+              height: 1.14,
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
         Text(
-          response.callerOrSender,
+          _displayPhone(response.phoneOrSubtitle),
           textAlign: TextAlign.center,
-          style: GoogleFonts.montserrat(
-            color: Colors.white,
-            fontSize: 26,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.2,
+          style: GoogleFonts.roboto(
+            color: _textSecondary,
+            fontSize: 15,
+            fontWeight: FontWeight.w400,
           ),
         ),
         const SizedBox(height: 6),
         Text(
-          _displayPhone(response.phoneOrSubtitle),
-          textAlign: TextAlign.center,
-          style: GoogleFonts.montserrat(
-            color: Colors.white.withValues(alpha: 0.5),
-            fontSize: 14,
-            fontWeight: FontWeight.w400,
-          ),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          _formatCallDuration(_callSeconds),
-          style: GoogleFonts.montserrat(
-            color: Colors.white,
-            fontSize: 20,
+          _isConnecting
+              ? 'Connecting…'
+              : _formatCallDuration(_callSeconds),
+          style: GoogleFonts.roboto(
+            color: _textPrimary.withValues(alpha: 0.9),
+            fontSize: 15,
             fontWeight: FontWeight.w500,
-            letterSpacing: 1.4,
+            letterSpacing: 0.8,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(height: 7),
-        Text(
-          _statusText,
-          style: GoogleFonts.montserrat(
-            color: _callerFinished
-                ? _acceptGreen.withValues(alpha: 0.75)
-                : Colors.white.withValues(alpha: 0.34),
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.25,
-          ),
-        ),
-        const Spacer(flex: 1),
-        _buildCaptionArea(),
-        const Spacer(flex: 1),
+        const Spacer(flex: 2),
+        if (!_showKeypad) ...[
+          _CallerAvatar(name: response.callerOrSender, size: 128),
+          const Spacer(flex: 2),
+          _buildCaptionArea(),
+          const SizedBox(height: 16),
+        ],
       ],
     );
   }
 
   Widget _buildCaptionArea() {
     final text = _captionText;
-    final isLive = !_callerFinished && !_isConnecting && !_isMuted;
+    final isListening = _isListening;
+    final isLive =
+        !_isConnecting &&
+        !_isMuted &&
+        (isListening ||
+            _replyActive >= 0 ||
+            (!_callerFinished && _activeLine >= 0));
 
-    return Container(
-      constraints: const BoxConstraints(minHeight: 92, maxHeight: 128),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
       width: double.infinity,
-      margin: const EdgeInsets.symmetric(horizontal: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.055),
+        color: _callSurfaceSubtle.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.075)),
+        border: Border.all(
+          color: _activePeach.withValues(alpha: isLive ? 0.24 : 0.08),
+        ),
       ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (isListening)
+                Container(
+                  width: 7,
+                  height: 7,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: const BoxDecoration(
+                    color: _answerGreen,
+                    shape: BoxShape.circle,
+                  ),
+                )
+              else
                 Container(
                   width: 6,
                   height: 6,
+                  margin: const EdgeInsets.only(right: 6),
                   decoration: BoxDecoration(
                     color: isLive
-                        ? _acceptGreen
-                        : Colors.white.withValues(alpha: 0.28),
+                        ? _activePeach
+                        : _textSecondary.withValues(alpha: 0.45),
                     shape: BoxShape.circle,
                   ),
                 ),
-                const SizedBox(width: 7),
-                Text(
-                  isLive ? 'CALLER' : 'CALL STATUS',
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white.withValues(alpha: 0.4),
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.3,
+              Text(
+                isListening
+                    ? 'LISTENING…'
+                    : isLive
+                    ? 'LIVE CAPTIONS'
+                    : 'CALL STATUS',
+                style: GoogleFonts.roboto(
+                  color: isListening
+                      ? _answerGreen
+                      : _textSecondary.withValues(alpha: 0.72),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.1,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            child: Text(
+              text,
+              key: ValueKey<String>(
+                '$_activeLine|$_replyActive|$_isListening|$text',
+              ),
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.roboto(
+                color: _textPrimary.withValues(alpha: 0.94),
+                fontSize: 14,
+                fontWeight: FontWeight.w400,
+                height: 1.4,
+              ),
+            ),
+          ),
+          if (_awaitingUserTurn) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                TextButton.icon(
+                  onPressed: () => unawaited(_startListening()),
+                  icon: const Icon(
+                    Icons.mic_rounded,
+                    size: 16,
+                    color: _activePeach,
+                  ),
+                  label: Text(
+                    'Speak reply',
+                    style: GoogleFonts.roboto(
+                      color: _activePeach,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => unawaited(_promptTextReply()),
+                  icon: const Icon(
+                    Icons.keyboard_alt_outlined,
+                    size: 16,
+                    color: _textSecondary,
+                  ),
+                  label: Text(
+                    'Type reply',
+                    style: GoogleFonts.roboto(
+                      color: _textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 320),
-              switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeIn,
-              child: Text(
-                text,
-                key: ValueKey<String>('$_activeLine|$text'),
-                textAlign: TextAlign.center,
-                style: GoogleFonts.montserrat(
-                  color: Colors.white.withValues(alpha: 0.9),
-                  fontSize: 14,
-                  fontWeight: FontWeight.w400,
-                  height: 1.45,
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIncomingControls() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          label: 'Message',
+          child: Material(
+            color: _callSurface,
+            shape: const StadiumBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _showQuickDeclineMessages,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 11,
                 ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 16,
+                      color: _activePeach,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Message',
+                      style: GoogleFonts.roboto(
+                        color: _textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 28),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final trackWidth = constraints.maxWidth;
+            const pillHeight = 86.0;
+            const handleSize = 68.0;
+            final maxSlide = math.max(
+              0.0,
+              (trackWidth - handleSize) / 2 - 12,
+            );
+            final clampedOffset = _swipeDragOffset.clamp(-maxSlide, maxSlide);
+            final progress = maxSlide > 0
+                ? (clampedOffset / maxSlide).clamp(-1.0, 1.0)
+                : 0.0;
+
+            return Container(
+              width: double.infinity,
+              height: pillHeight,
+              decoration: BoxDecoration(
+                color: _callSurface,
+                borderRadius: BorderRadius.circular(44),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => unawaited(_dismissCall()),
+                          child: Center(
+                            child: Opacity(
+                              opacity: progress > 0.15
+                                  ? (1 - progress * 0.7).clamp(0.2, 1.0)
+                                  : 1.0,
+                              child: Text(
+                                'Decline',
+                                style: GoogleFonts.roboto(
+                                  color: progress < -0.35
+                                      ? _endCallCoral
+                                      : _textPrimary,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: handleSize),
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => unawaited(_acceptCall()),
+                          child: Center(
+                            child: Opacity(
+                              opacity: progress < -0.15
+                                  ? (1 + progress * 0.7).clamp(0.2, 1.0)
+                                  : 1.0,
+                              child: Text(
+                                'Answer',
+                                style: GoogleFonts.roboto(
+                                  color: progress > 0.35
+                                      ? const Color(0xFF6FE3A1)
+                                      : _textPrimary,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Transform.translate(
+                    offset: Offset(clampedOffset, 0),
+                    child: GestureDetector(
+                      onTap: () => unawaited(_acceptCall()),
+                      onHorizontalDragUpdate: (details) {
+                        setState(() {
+                          _swipeDragOffset = (_swipeDragOffset + details.delta.dx)
+                              .clamp(-maxSlide, maxSlide);
+                        });
+                      },
+                      onHorizontalDragEnd: (_) {
+                        final threshold = maxSlide * 0.45;
+                        if (_swipeDragOffset >= threshold) {
+                          unawaited(_acceptCall());
+                        } else if (_swipeDragOffset <= -threshold) {
+                          unawaited(_dismissCall());
+                        } else {
+                          setState(() => _swipeDragOffset = 0.0);
+                        }
+                      },
+                      onHorizontalDragCancel: () {
+                        setState(() => _swipeDragOffset = 0.0);
+                      },
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.98, end: 1.04).animate(
+                          CurvedAnimation(
+                            parent: _pulseController,
+                            curve: Curves.easeInOut,
+                          ),
+                        ),
+                        child: Semantics(
+                          button: true,
+                          label: 'Answer or swipe to answer or decline',
+                          child: Container(
+                            width: handleSize,
+                            height: handleSize,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.28),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              clampedOffset < -18
+                                  ? Icons.call_end_rounded
+                                  : Icons.call_rounded,
+                              color: clampedOffset < -18
+                                  ? _endCallCoral
+                                  : _answerGreen,
+                              size: 30,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _buildInCallControls() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _InCallControlButton(
+              icon: Icons.dialpad_rounded,
+              label: 'Keypad',
+              active: _showKeypad,
+              onTap: () => setState(() {
+                _showKeypad = !_showKeypad;
+                if (_showKeypad) _showMoreSheet = false;
+              }),
+            ),
+            _InCallControlButton(
+              icon: _isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+              label: 'Mute',
+              active: _isMuted,
+              onTap: () => unawaited(_toggleMute()),
+            ),
+            _InCallControlButton(
+              icon: _isSpeaker
+                  ? Icons.volume_up_rounded
+                  : Icons.volume_down_rounded,
+              label: 'Speaker',
+              active: _isSpeaker,
+              onTap: () => unawaited(_toggleSpeaker()),
+            ),
+            _InCallControlButton(
+              icon: Icons.more_vert_rounded,
+              label: 'More',
+              active: _showMoreSheet,
+              onTap: () => setState(() => _showMoreSheet = !_showMoreSheet),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        Semantics(
+          button: true,
+          label: 'End call',
+          child: Material(
+            color: _endCallCoral,
+            borderRadius: BorderRadius.circular(36),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => unawaited(_dismissCall()),
+              child: const SizedBox(
+                width: 172,
+                height: 64,
+                child: Center(
+                  child: Icon(
+                    Icons.call_end_rounded,
+                    color: Color(0xFF1C1917),
+                    size: 30,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInCallKeypadPanel() {
+    const keys = [
+      ('1', ''),
+      ('2', 'ABC'),
+      ('3', 'DEF'),
+      ('4', 'GHI'),
+      ('5', 'JKL'),
+      ('6', 'MNO'),
+      ('7', 'PQRS'),
+      ('8', 'TUV'),
+      ('9', 'WXYZ'),
+      ('*', ''),
+      ('0', '+'),
+      ('#', ''),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: _callSurfaceSubtle,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_dtmfDigits.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                _dtmfDigits,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.roboto(
+                  color: _textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: 2,
+                ),
+              ),
+            ),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: keys.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+              childAspectRatio: 2.1,
+            ),
+            itemBuilder: (_, index) {
+              final (digit, sub) = keys[index];
+              return Material(
+                color: _callSurface,
+                borderRadius: BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    unawaited(HapticFeedback.selectionClick());
+                    setState(() => _dtmfDigits = '$_dtmfDigits$digit');
+                  },
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        digit,
+                        style: GoogleFonts.roboto(
+                          color: _textPrimary,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                      if (sub.isNotEmpty)
+                        Text(
+                          sub,
+                          style: GoogleFonts.roboto(
+                            color: _textSecondary,
+                            fontSize: 9,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMoreOverlayPanel() {
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+        decoration: BoxDecoration(
+          color: const Color(0xFF282320),
+          borderRadius: BorderRadius.circular(28),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'More',
+                  style: GoogleFonts.roboto(
+                    color: _textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => setState(() => _showMoreSheet = false),
+                  icon: const Icon(Icons.close, color: _textPrimary),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                color: _callBackground,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  _moreRow(
+                    icon: Icons.add_call,
+                    label: 'Add call',
+                    enabled: true,
+                    onTap: () {
+                      setState(() => _showMoreSheet = false);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Demo call is already active on SIM 1.',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  Divider(
+                    height: 1,
+                    color: Colors.white.withValues(alpha: 0.08),
+                  ),
+                  _moreRow(
+                    icon: Icons.sim_card_outlined,
+                    label: 'Change SIM',
+                    enabled: false,
+                    onTap: () {},
+                  ),
+                  Divider(
+                    height: 1,
+                    color: Colors.white.withValues(alpha: 0.08),
+                  ),
+                  _moreRow(
+                    icon: Icons.fiber_manual_record,
+                    label: 'Record',
+                    enabled: false,
+                    onTap: () {},
+                  ),
+                  Divider(
+                    height: 1,
+                    color: Colors.white.withValues(alpha: 0.08),
+                  ),
+                  _moreRow(
+                    icon: Icons.subtitles_outlined,
+                    label: 'Caller script',
+                    enabled: true,
+                    onTap: () {
+                      setState(() => _showMoreSheet = false);
+                      _showScriptSheet();
+                    },
+                  ),
+                ],
               ),
             ),
           ],
@@ -546,59 +1425,92 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     );
   }
 
-  Widget _buildIncomingControls() {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          _DialerActionButton(
-            icon: Icons.call_end_rounded,
-            label: 'Decline',
-            color: _declineRed,
-            onTap: () => unawaited(_dismissCall()),
-          ),
-          _DialerActionButton(
-            icon: Icons.call_rounded,
-            label: 'Answer',
-            color: _acceptGreen,
-            onTap: () => unawaited(_acceptCall()),
-          ),
-        ],
+  Widget _moreRow({
+    required IconData icon,
+    required String label,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    final color = enabled
+        ? _textPrimary
+        : _textSecondary.withValues(alpha: 0.42);
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 22),
+            const SizedBox(width: 16),
+            Text(
+              label,
+              style: GoogleFonts.roboto(
+                color: color,
+                fontSize: 15,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildInCallControls() {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _InCallControlButton(
-            icon: _isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-            label: _isMuted ? 'Muted' : 'Mute',
-            active: _isMuted,
-            onTap: () => unawaited(_toggleMute()),
+  void _showQuickDeclineMessages() {
+    const replies = [
+      "Can't talk now. What's up?",
+      "I'll call you right back.",
+      "I'm in a meeting, text me.",
+      'On my way now.',
+    ];
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _callSurface,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Send quick message & decline',
+                  style: GoogleFonts.roboto(
+                    color: _textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ...replies.map(
+                  (msg) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      color: _activePeach,
+                      size: 19,
+                    ),
+                    title: Text(
+                      msg,
+                      style: GoogleFonts.roboto(
+                        color: _textPrimary,
+                        fontSize: 14,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      unawaited(_dismissCall());
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
-          _InCallControlButton(
-            icon: _isSpeaker
-                ? Icons.volume_up_rounded
-                : Icons.volume_down_rounded,
-            label: 'Speaker',
-            active: _isSpeaker,
-            onTap: () => unawaited(_toggleSpeaker()),
-          ),
-          _DialerActionButton(
-            icon: Icons.call_end_rounded,
-            label: 'End call',
-            color: _declineRed,
-            size: 64,
-            onTap: () => unawaited(_dismissCall()),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -620,17 +1532,17 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
               children: [
                 Text(
                   'Caller script',
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white,
+                  style: GoogleFonts.roboto(
+                    color: _textPrimary,
                     fontSize: 18,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '${response.callerOrSender} • ${response.language.label}',
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white.withValues(alpha: 0.5),
+                  style: GoogleFonts.roboto(
+                    color: _textSecondary,
                     fontSize: 12,
                   ),
                 ),
@@ -651,22 +1563,22 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
                           padding: const EdgeInsets.all(13),
                           decoration: BoxDecoration(
                             color: isActive
-                                ? _acceptGreen.withValues(alpha: 0.1)
-                                : Colors.white.withValues(alpha: 0.04),
+                                ? _activePeach.withValues(alpha: 0.14)
+                                : _callBackground,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: isActive
-                                  ? _acceptGreen.withValues(alpha: 0.4)
+                                  ? _activePeach.withValues(alpha: 0.45)
                                   : Colors.white.withValues(alpha: 0.06),
                             ),
                           ),
                           child: Text(
                             entry.value,
-                            style: GoogleFonts.montserrat(
-                              color: Colors.white.withValues(
-                                alpha: isActive ? 0.95 : 0.7,
+                            style: GoogleFonts.roboto(
+                              color: _textPrimary.withValues(
+                                alpha: isActive ? 0.98 : 0.74,
                               ),
-                              fontSize: 13,
+                              fontSize: 13.5,
                               height: 1.45,
                             ),
                           ),
@@ -678,8 +1590,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
                 const SizedBox(height: 6),
                 Text(
                   'The script is spoken automatically on this call.',
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white.withValues(alpha: 0.34),
+                  style: GoogleFonts.roboto(
+                    color: _textSecondary.withValues(alpha: 0.7),
                     fontSize: 11,
                   ),
                 ),
@@ -698,11 +1610,12 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       appBar: AppBar(
         backgroundColor: const Color(0xFF161616),
         foregroundColor: Colors.white,
+        titleSpacing: 0,
         title: Row(
           children: [
             CircleAvatar(
-              radius: 16,
-              backgroundColor: const Color(0xFFFF1E00),
+              radius: 18,
+              backgroundColor: const Color(0xFF2A2A2A),
               child: Text(
                 r.callerOrSender.isNotEmpty
                     ? r.callerOrSender[0].toUpperCase()
@@ -714,91 +1627,258 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
               ),
             ),
             const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  r.callerOrSender,
-                  style: GoogleFonts.montserrat(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    r.callerOrSender,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.montserrat(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-                Text(
-                  r.phoneOrSubtitle,
-                  style: GoogleFonts.montserrat(
-                    fontSize: 11,
-                    color: Colors.white60,
+                  Text(
+                    r.phoneOrSubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.montserrat(
+                      fontSize: 11,
+                      color: Colors.white60,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: _endOrDismiss,
+            child: Text(
+              'Done',
+              style: GoogleFonts.montserrat(
+                color: const Color(0xFFFF1E00),
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ],
       ),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
+      body: SafeArea(
+        top: false,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Text(
-                'TODAY • NOW',
-                style: GoogleFonts.montserrat(
-                  color: Colors.white38,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+            Expanded(
+              child: ListView.builder(
+                controller: _smsScrollController,
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                itemCount: 1 + _smsMessages.length + (_smsTyping ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Center(
+                        child: Text(
+                          'TODAY • NOW',
+                          style: GoogleFonts.montserrat(
+                            color: Colors.white38,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  final messageIndex = index - 1;
+                  if (messageIndex < _smsMessages.length) {
+                    return _buildSmsBubble(_smsMessages[messageIndex]);
+                  }
+                  return _buildTypingBubble();
+                },
               ),
             ),
-            const SizedBox(height: 20),
-            ...r.scriptLines.map(
-              (line) => Container(
-                margin: const EdgeInsets.only(bottom: 12, right: 36),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF161616),
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(4),
-                    topRight: Radius.circular(18),
-                    bottomLeft: Radius.circular(18),
-                    bottomRight: Radius.circular(18),
-                  ),
-                  border: Border.all(color: Colors.white10),
-                ),
-                child: Text(
-                  line,
-                  style: GoogleFonts.montserrat(
-                    color: Colors.white,
-                    fontSize: 15,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-            ),
-            const Spacer(),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: _endOrDismiss,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFF1E00),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: Text(
-                  'DONE — EXIT SITUATION',
-                  style: GoogleFonts.montserrat(fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
+            _buildSmsComposer(),
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildSmsBubble(_SmsEntry entry) {
+    final outgoing = entry.outgoing;
+    return Align(
+      alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: EdgeInsets.only(
+          bottom: 10,
+          left: outgoing ? 52 : 0,
+          right: outgoing ? 0 : 52,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: outgoing ? const Color(0xFFFF1E00) : const Color(0xFF262626),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(18),
+            topRight: const Radius.circular(18),
+            bottomLeft: Radius.circular(outgoing ? 18 : 4),
+            bottomRight: Radius.circular(outgoing ? 4 : 18),
+          ),
+        ),
+        child: Text(
+          entry.text,
+          style: GoogleFonts.montserrat(
+            color: Colors.white,
+            fontSize: 14.5,
+            height: 1.4,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTypingBubble() {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 10, right: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: const BoxDecoration(
+          color: Color(0xFF262626),
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(18),
+            topRight: Radius.circular(18),
+            bottomLeft: Radius.circular(4),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
+        child: Text(
+          'Typing…',
+          style: GoogleFonts.montserrat(
+            color: Colors.white54,
+            fontSize: 14,
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSmsComposer() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: const BoxDecoration(
+        color: Color(0xFF161616),
+        border: Border(top: BorderSide(color: Colors.white10)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _smsController,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => unawaited(_sendSmsMessage()),
+              minLines: 1,
+              maxLines: 4,
+              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 14),
+              cursorColor: const Color(0xFFFF1E00),
+              decoration: InputDecoration(
+                hintText: 'Text message',
+                hintStyle: GoogleFonts.montserrat(color: Colors.white38),
+                filled: true,
+                fillColor: const Color(0xFF222222),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton.filled(
+            onPressed: _smsTyping ? null : () => unawaited(_sendSmsMessage()),
+            style: IconButton.styleFrom(
+              backgroundColor: const Color(0xFFFF1E00),
+              disabledBackgroundColor: const Color(0xFF3A3A3A),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(48, 48),
+            ),
+            icon: const Icon(Icons.send_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _sendSmsMessage() async {
+    final text = _smsController.text.trim();
+    if (text.isEmpty || _smsTyping) return;
+
+    _smsController.clear();
+    setState(() {
+      _smsMessages.add(_SmsEntry(text: text, outgoing: true));
+      _smsTyping = true;
+    });
+    _scrollSmsToEnd();
+
+    final history = _smsMessages
+        .map(
+          (entry) => {
+            'role': entry.outgoing ? 'user' : 'caller',
+            'text': entry.text,
+          },
+        )
+        .toList();
+
+    final reply = await _responseService.generateSmsReply(
+      scenario: widget.response,
+      userMessage: text,
+      history: history,
+    );
+
+    if (!mounted) return;
+    final safeReply = (reply ?? '').trim();
+    if (safeReply.isEmpty) {
+      setState(() => _smsTyping = false);
+      return;
+    }
+
+    final segments = safeReply
+        .split(RegExp(r'\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+
+    setState(() {
+      for (final segment in segments) {
+        _smsMessages.add(_SmsEntry(text: segment, outgoing: false));
+      }
+      _smsTyping = false;
+    });
+    _scrollSmsToEnd();
+  }
+
+  void _scrollSmsToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_smsScrollController.hasClients) return;
+      unawaited(
+        _smsScrollController.animateTo(
+          _smsScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
   }
 
   Widget _buildReminderUI(BuildContext context) {
@@ -908,58 +1988,28 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 }
 
-class _DialerBackground extends StatelessWidget {
-  const _DialerBackground({required this.accent});
+class _SmsEntry {
+  const _SmsEntry({required this.text, required this.outgoing});
 
-  final Color accent;
+  final String text;
+  final bool outgoing;
+}
+
+class _DialerBackground extends StatelessWidget {
+  const _DialerBackground();
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
+    return const DecoratedBox(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF121A21), Color(0xFF080C10)],
+          colors: [
+            _FakeResponseScreenState._callBackgroundTop,
+            _FakeResponseScreenState._callBackground,
+          ],
         ),
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            top: -150,
-            left: -110,
-            child: Container(
-              width: 360,
-              height: 360,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    accent.withValues(alpha: 0.22),
-                    accent.withValues(alpha: 0.0),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: -190,
-            right: -130,
-            child: Container(
-              width: 380,
-              height: 380,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    accent.withValues(alpha: 0.11),
-                    accent.withValues(alpha: 0.0),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -969,12 +2019,10 @@ class _CallerAvatar extends StatelessWidget {
   const _CallerAvatar({
     required this.name,
     required this.size,
-    this.showRings = false,
   });
 
   final String name;
   final double size;
-  final bool showRings;
 
   String get _initials {
     final parts = name
@@ -990,115 +2038,80 @@ class _CallerAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final avatar = Container(
+    return SizedBox(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF33444F), Color(0xFF111920)],
+      child: CustomPaint(
+        painter: const _ScallopedBadgePainter(
+          fillColor: Color(0xFF3E332E),
+          strokeColor: Color(0xFF564740),
         ),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.38),
-            blurRadius: 30,
-            offset: const Offset(0, 16),
-          ),
-        ],
-      ),
-      child: Center(
-        child: Text(
-          _initials,
-          style: GoogleFonts.montserrat(
-            color: Colors.white.withValues(alpha: 0.9),
-            fontSize: size * 0.32,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1,
+        child: Center(
+          child: Text(
+            _initials,
+            style: GoogleFonts.roboto(
+              color: _FakeResponseScreenState._activePeach,
+              fontSize: size * 0.34,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 1,
+            ),
           ),
         ),
       ),
-    );
-
-    if (!showRings) return avatar;
-
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Container(
-          width: size + 38,
-          height: size + 38,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.045)),
-          ),
-        ),
-        Container(
-          width: size + 20,
-          height: size + 20,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
-          ),
-        ),
-        avatar,
-      ],
     );
   }
 }
 
-class _DialerActionButton extends StatelessWidget {
-  const _DialerActionButton({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-    this.size = 74,
+class _ScallopedBadgePainter extends CustomPainter {
+  const _ScallopedBadgePainter({
+    required this.fillColor,
+    required this.strokeColor,
   });
 
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-  final double size;
+  final Color fillColor;
+  final Color strokeColor;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Semantics(
-          button: true,
-          label: label,
-          child: Material(
-            color: color,
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              customBorder: const CircleBorder(),
-              child: SizedBox(
-                width: size,
-                height: size,
-                child: Icon(icon, color: Colors.white, size: size * 0.42),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Text(
-          label,
-          style: GoogleFonts.montserrat(
-            color: Colors.white.withValues(alpha: 0.68),
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      ],
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final baseRadius = size.width * 0.44;
+    const lobes = 10;
+    const wave = 0.065;
+    const steps = 160;
+
+    final path = Path();
+    for (var i = 0; i <= steps; i++) {
+      final t = (i / steps) * 2 * math.pi;
+      final r = baseRadius * (1 + wave * math.cos(lobes * t));
+      final x = center.dx + r * math.cos(t);
+      final y = center.dy + r * math.sin(t);
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    path.close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = fillColor
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = strokeColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
     );
   }
+
+  @override
+  bool shouldRepaint(covariant _ScallopedBadgePainter oldDelegate) =>
+      oldDelegate.fillColor != fillColor ||
+      oldDelegate.strokeColor != strokeColor;
 }
 
 class _InCallControlButton extends StatelessWidget {
@@ -1124,31 +2137,37 @@ class _InCallControlButton extends StatelessWidget {
           toggled: active,
           label: label,
           child: Material(
-            color: active ? Colors.white : Colors.white.withValues(alpha: 0.1),
-            shape: const CircleBorder(),
+            color: active
+                ? _FakeResponseScreenState._activePeach
+                : _FakeResponseScreenState._callSurface,
+            borderRadius: BorderRadius.circular(20),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: onTap,
-              customBorder: const CircleBorder(),
+              borderRadius: BorderRadius.circular(20),
               child: SizedBox(
-                width: 64,
-                height: 64,
+                width: 66,
+                height: 62,
                 child: Icon(
                   icon,
-                  color: active ? const Color(0xFF0B1015) : Colors.white,
-                  size: 27,
+                  color: active
+                      ? _FakeResponseScreenState._callBackground
+                      : _FakeResponseScreenState._textPrimary,
+                  size: 26,
                 ),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         Text(
           label,
-          style: GoogleFonts.montserrat(
-            color: Colors.white.withValues(alpha: active ? 0.92 : 0.58),
-            fontSize: 13,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+          style: GoogleFonts.roboto(
+            color: active
+                ? _FakeResponseScreenState._activePeach
+                : _FakeResponseScreenState._textSecondary,
+            fontSize: 12.5,
+            fontWeight: active ? FontWeight.w500 : FontWeight.w400,
           ),
         ),
       ],

@@ -43,6 +43,7 @@ dependencies:
   audioplayers: ^6.8.1
   flutter_callkit_incoming: ^3.1.6
   flutter_tts: ^4.2.5
+  speech_to_text: ^7.5.0
 
 dev_dependencies:
   flutter_test:

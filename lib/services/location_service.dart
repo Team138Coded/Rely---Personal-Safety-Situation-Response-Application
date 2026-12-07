@@ -22,6 +22,10 @@ class LocationResult {
 
   String get openStreetMapUrl =>
       'https://www.openstreetmap.org/?mlat=$latitude&mlon=$longitude#map=16/$latitude/$longitude';
+
+  /// Google Maps pin link used in SOS / demo location SMS messages.
+  String get googleMapsUrl =>
+      'https://maps.google.com/?q=${latitude.toStringAsFixed(6)},${longitude.toStringAsFixed(6)}';
 }
 
 /// Provides GPS location with safe fallbacks when permissions or hardware are unavailable.

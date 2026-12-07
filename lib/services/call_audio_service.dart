@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:relyapp/services/audio_routing_service.dart';
 import 'package:relyapp/services/response_service.dart';
 import 'package:relyapp/utils/platform_utils.dart' as platform;
 
@@ -26,6 +27,8 @@ class CallAudioService {
 
   List<String> _lines = const [];
   CallScriptLanguage _language = CallScriptLanguage.english;
+  String _voiceGender = 'auto';
+  String _callerName = '';
   bool _speakerOn = false;
   bool _muted = false;
   bool _inCall = false;
@@ -110,6 +113,8 @@ class CallAudioService {
     required CallScriptLanguage language,
     required bool speaker,
     required bool muted,
+    String voiceGender = 'auto',
+    String callerName = '',
     required void Function(int index, String line) onLineStarted,
     required VoidCallback onFinished,
   }) async {
@@ -117,6 +122,8 @@ class CallAudioService {
 
     _lines = lines.where((line) => line.trim().isNotEmpty).toList();
     _language = language;
+    _voiceGender = voiceGender;
+    _callerName = callerName;
     _speakerOn = speaker;
     _muted = muted;
     _inCall = true;
@@ -124,6 +131,10 @@ class CallAudioService {
     _lineIndex = 0;
     _onLineStarted = onLineStarted;
     _onFinished = onFinished;
+
+    // Each call may use a different language/gender, so voices are re-selected
+    // once per answered call instead of being cached forever.
+    _ttsReady = false;
 
     await _applyOutputRoute(speaker);
     await _prepareTts();
@@ -188,6 +199,9 @@ class CallAudioService {
         // Desktop platforms do not implement audio contexts.
       }
     }
+    if (_isAndroid) {
+      await AudioRoutingService.instance.reset();
+    }
   }
 
   Future<void> dispose() async {
@@ -230,6 +244,14 @@ class CallAudioService {
   }
 
   Future<void> _applyOutputRoute(bool speaker) async {
+    // Flutter's audio plugins cannot switch between the earpiece and the media
+    // loudspeaker on their own, so Android goes through the native
+    // AudioManager bridge first. This is what keeps the caller voice in the
+    // earpiece when Speaker is OFF.
+    if (_isAndroid) {
+      await AudioRoutingService.instance.setSpeaker(speaker);
+    }
+
     // Web and desktop have no earpiece/speakerphone route to switch; audio
     // always plays through the system speakers. Setting an audio context on
     // those targets is unsupported, so skip it entirely.
@@ -270,9 +292,11 @@ class CallAudioService {
 
     try {
       await _tts.awaitSpeakCompletion(true);
-      await _tts.setSpeechRate(
-        _language == CallScriptLanguage.urdu ? 0.42 : 0.48,
-      );
+      // Browsers treat 1.0 as normal 1x speed, while Android/iOS TTS use 0.5
+      // as their conversational baseline. 0.95 on Web and 0.52 on Android
+      // keeps the caller sounding like a relaxed phone conversation rather
+      // than the default clipped pace.
+      await _tts.setSpeechRate(kIsWeb ? 0.95 : 0.52);
       await _tts.setPitch(1.0);
       await _tts.setVolume(1.0);
       if (_isIOS) {
@@ -287,11 +311,84 @@ class CallAudioService {
     _ttsReady = true;
   }
 
+  /// Preferred neural voice names per language/gender. Azure neural voice IDs
+  /// such as `ur-PK-AsadNeural` are not guaranteed to be installed on every
+  /// device, so these are tried first and then matched by locale + gender
+  /// keywords before falling back to the highest-quality locale voice.
+  static const List<String> _urduMaleVoices = [
+    'ur-pk-asadneural',
+    'ur-pk-asad',
+    'ur-pk-male',
+  ];
+  static const List<String> _urduFemaleVoices = [
+    'ur-pk-uzmaneural',
+    'ur-pk-uzma',
+    'ur-pk-female',
+  ];
+  static const List<String> _englishMaleVoices = [
+    'en-us-guyneural',
+    'en-us-andrewneural',
+    'en-us-brianneural',
+    'en-gb-ryanneural',
+    'en-us-guy',
+    'en-us-male',
+  ];
+  static const List<String> _englishFemaleVoices = [
+    'en-us-arianeural',
+    'en-us-jennyneural',
+    'en-us-emmaneural',
+    'en-gb-sonianeural',
+    'en-us-zira',
+    'en-us-female',
+  ];
+
+  static const List<String> _maleVoiceKeywords = [
+    'male',
+    'man',
+    'guy',
+    'david',
+    'george',
+    'daniel',
+    'james',
+    'mark',
+    'asad',
+    'ravi',
+    'arjun',
+    'iom',
+    'en-gb-x-gbb',
+  ];
+
+  static const List<String> _femaleVoiceKeywords = [
+    'female',
+    'woman',
+    'zira',
+    'samantha',
+    'aria',
+    'jenny',
+    'emma',
+    'susan',
+    'hazel',
+    'uzma',
+    'heera',
+    'swara',
+    'en-gb-x-gba',
+  ];
+
   Future<void> _selectBestVoice() async {
     final locale = _language.locale;
     final prefix = _language == CallScriptLanguage.urdu ? 'ur' : 'en';
-    var languageReady = false;
+    final gender = CallerVoiceResolver.resolve(_voiceGender, _callerName);
 
+    final preferredNames = _language == CallScriptLanguage.urdu
+        ? (gender == CallerVoice.female ? _urduFemaleVoices : _urduMaleVoices)
+        : (gender == CallerVoice.female
+              ? _englishFemaleVoices
+              : _englishMaleVoices);
+    final genderKeywords = gender == CallerVoice.female
+        ? _femaleVoiceKeywords
+        : _maleVoiceKeywords;
+
+    var languageReady = false;
     try {
       final available = await _tts.isLanguageAvailable(locale);
       languageReady = available == true;
@@ -299,32 +396,61 @@ class CallAudioService {
       // Some desktop engines do not implement this call.
     }
 
-    if (languageReady) {
+    List<Map> voices = const [];
+    try {
+      final rawVoices = await _tts.getVoices;
+      voices = rawVoices.whereType<Map>().toList();
+    } catch (e) {
+      debugPrint('CallAudioService: voice listing unavailable: $e');
+    }
+
+    Map? chosen;
+
+    // Tier 1: an exact preferred neural voice for this language + gender.
+    for (final name in preferredNames) {
+      for (final voice in voices) {
+        if ((voice['name'] ?? '').toString().toLowerCase() == name) {
+          chosen = voice;
+          break;
+        }
+      }
+      if (chosen != null) break;
+    }
+
+    // Tier 2: any voice in the locale whose name matches gender keywords.
+    if (chosen == null) {
+      for (final voice in voices) {
+        final name = (voice['name'] ?? '').toString().toLowerCase();
+        final voiceLocale = (voice['locale'] ?? '').toString().toLowerCase();
+        if (!voiceLocale.startsWith(prefix)) continue;
+        if (genderKeywords.any(name.contains)) {
+          chosen = voice;
+          break;
+        }
+      }
+    }
+
+    // Tier 3: the highest-quality voice in the locale, whatever its gender.
+    if (chosen == null) {
+      var bestQuality = -1;
+      for (final voice in voices) {
+        final voiceLocale = (voice['locale'] ?? '').toString().toLowerCase();
+        if (!voiceLocale.startsWith(prefix)) continue;
+        final quality =
+            int.tryParse((voice['quality'] ?? '').toString()) ?? 0;
+        if (quality > bestQuality) {
+          bestQuality = quality;
+          chosen = voice;
+        }
+      }
+    }
+
+    if (chosen != null) {
       try {
-        final voices = await _tts.getVoices;
-        Map? bestVoice;
-        var bestQuality = -1;
-
-        for (final rawVoice in voices) {
-          if (rawVoice is! Map) continue;
-          final voiceLocale = (rawVoice['locale'] ?? '')
-              .toString()
-              .toLowerCase();
-          if (!voiceLocale.startsWith(prefix)) continue;
-          final quality =
-              int.tryParse((rawVoice['quality'] ?? '').toString()) ?? 0;
-          if (quality > bestQuality) {
-            bestQuality = quality;
-            bestVoice = rawVoice;
-          }
-        }
-
-        if (bestVoice != null) {
-          await _tts.setVoice(<String, String>{
-            'name': (bestVoice['name'] ?? '').toString(),
-            'locale': (bestVoice['locale'] ?? locale).toString(),
-          });
-        }
+        await _tts.setVoice(<String, String>{
+          'name': (chosen['name'] ?? '').toString(),
+          'locale': (chosen['locale'] ?? locale).toString(),
+        });
       } catch (e) {
         debugPrint('CallAudioService: voice selection fallback: $e');
       }
@@ -339,6 +465,52 @@ class CallAudioService {
     } catch (e) {
       debugPrint('CallAudioService: language fallback issue: $e');
     }
+  }
+
+  /// Speaks a dynamically generated conversational reply, one sentence at a
+  /// time, so the on-screen subtitle can advance in sync. Returns immediately
+  /// if the caller is muted or the call has already ended.
+  Future<void> speakReplyText(
+    String reply, {
+    required void Function(int index, String sentence) onSentenceStarted,
+    required VoidCallback onFinished,
+  }) async {
+    if (_disposed || !_inCall || _muted) return;
+
+    final sentences = _splitSentences(reply);
+    if (sentences.isEmpty) return;
+
+    final runId = ++_runId;
+    for (var index = 0; index < sentences.length; index++) {
+      if (!_isRunActive(runId)) return;
+      onSentenceStarted(index, sentences[index]);
+      try {
+        await _tts
+            .speak(_speechText(sentences[index]), focus: true)
+            .timeout(const Duration(seconds: 25));
+      } catch (e) {
+        debugPrint('CallAudioService: reply speech interrupted: $e');
+      }
+      if (!_isRunActive(runId)) return;
+      final pauseMs =
+          450 + (sentences[index].length * 4).clamp(0, 300).toInt();
+      await Future<void>.delayed(Duration(milliseconds: pauseMs));
+    }
+
+    if (!_isRunActive(runId)) return;
+    onFinished();
+  }
+
+  /// Splits a reply into natural sentence-sized subtitle chunks.
+  static List<String> _splitSentences(String raw) {
+    final normalized = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normalized.isEmpty) return const [];
+    final pieces = normalized
+        .split(RegExp(r'(?<=[.!?۔؟])\s+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return pieces.isEmpty ? [normalized] : pieces;
   }
 
   void _resumeFrom(int start) {
@@ -364,7 +536,11 @@ class CallAudioService {
 
       if (!_isRunActive(runId)) return;
       _lineIndex = index + 1;
-      await Future<void>.delayed(const Duration(milliseconds: 450));
+      // Natural sentence-to-sentence breathing room: 450-750 ms, scaled by
+      // how long the line was so short replies don't feel rushed and long
+      // ones don't feel clipped.
+      final pauseMs = 450 + (_lines[index].length * 4).clamp(0, 300).toInt();
+      await Future<void>.delayed(Duration(milliseconds: pauseMs));
     }
 
     if (!_isRunActive(runId)) return;

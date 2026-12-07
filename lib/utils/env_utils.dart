@@ -1,10 +1,32 @@
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 
-/// Loads environment variables from the bundled `.env` asset.
+/// Loads environment variables from the bundled `.env` asset, with a
+/// compile-time fallback for Web deployments (e.g. Netlify) where dotfiles
+/// such as `assets/.env` are blocked from being served over HTTP.
 class Env {
   static final Map<String, String> _values = {};
   static bool _loaded = false;
+
+  // Compile-time values baked in by:
+  //   flutter build web --release --dart-define-from-file=.env
+  // Web/Netlify cannot fetch the `.env` asset, so these are the source of
+  // truth there. On mobile/desktop the asset load normally wins.
+  static const String _builtInSupabaseUrl = String.fromEnvironment(
+    'SUPABASE_URL',
+  );
+  static const String _builtInSupabaseAnonKey = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+  );
+  static const String _builtInGeminiApiKey = String.fromEnvironment(
+    'GEMINI_API_KEY',
+  );
+  static const String _builtInViteSupabaseUrl = String.fromEnvironment(
+    'VITE_SUPABASE_URL',
+  );
+  static const String _builtInViteSupabaseAnonKey = String.fromEnvironment(
+    'VITE_SUPABASE_ANON_KEY',
+  );
 
   static bool get isLoaded => _loaded;
 
@@ -68,10 +90,25 @@ class Env {
   }
 
   static String? get supabaseUrl =>
-      optional('SUPABASE_URL') ?? optional('VITE_SUPABASE_URL');
+      optional('SUPABASE_URL') ??
+      optional('VITE_SUPABASE_URL') ??
+      _usable(_builtInSupabaseUrl) ??
+      _usable(_builtInViteSupabaseUrl);
 
   static String? get supabaseAnonKey =>
-      optional('SUPABASE_ANON_KEY') ?? optional('VITE_SUPABASE_ANON_KEY');
+      optional('SUPABASE_ANON_KEY') ??
+      optional('VITE_SUPABASE_ANON_KEY') ??
+      _usable(_builtInSupabaseAnonKey) ??
+      _usable(_builtInViteSupabaseAnonKey);
 
-  static String? get geminiApiKey => optional('GEMINI_API_KEY');
+  static String? get geminiApiKey =>
+      optional('GEMINI_API_KEY') ?? _usable(_builtInGeminiApiKey);
+
+  /// True when auth keys are available from either the asset or compile-time
+  /// defines. Useful for startup diagnostics.
+  static bool get hasSupabaseConfig =>
+      (supabaseUrl?.isNotEmpty ?? false) &&
+      (supabaseAnonKey?.isNotEmpty ?? false);
+
+  static String? _usable(String value) => value.isEmpty ? null : value;
 }

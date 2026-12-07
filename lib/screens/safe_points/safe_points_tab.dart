@@ -93,20 +93,20 @@ class _SafePointsTabState extends State<SafePointsTab> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Row(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               _FilterChipButton(
                 label: 'All',
                 selected: _filter == null,
                 onTap: () => setState(() => _filter = null),
               ),
-              const SizedBox(width: 8),
               _FilterChipButton(
                 label: 'Police',
                 selected: _filter == SafePointType.police,
                 onTap: () => setState(() => _filter = SafePointType.police),
               ),
-              const SizedBox(width: 8),
               _FilterChipButton(
                 label: 'Hospitals',
                 selected: _filter == SafePointType.hospital,
@@ -148,17 +148,22 @@ class _SafePointsTabState extends State<SafePointsTab> {
                         final isPolice = p.type == SafePointType.police;
                         return Card(
                           color: const Color(0xFF161616),
+                          elevation: 0,
                           margin: const EdgeInsets.only(bottom: 10),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(18),
                             side: BorderSide(
                               color: isSelected
                                   ? const Color(0xFFFF1E00)
-                                  : Colors.white10,
+                                  : Colors.white.withValues(alpha: 0.08),
                             ),
                           ),
                           child: ListTile(
                             onTap: () => setState(() => _selectedPointId = p.id),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
                             leading: CircleAvatar(
                               backgroundColor: isPolice
                                   ? Colors.blueAccent.withValues(alpha: 0.2)
@@ -175,6 +180,8 @@ class _SafePointsTabState extends State<SafePointsTab> {
                             ),
                             title: Text(
                               p.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.montserrat(
                                 color: Colors.white,
                                 fontSize: 14,
@@ -183,6 +190,8 @@ class _SafePointsTabState extends State<SafePointsTab> {
                             ),
                             subtitle: Text(
                               '${p.formattedDistance} • ${p.address}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.montserrat(
                                 color: Colors.white60,
                                 fontSize: 12,
@@ -194,20 +203,32 @@ class _SafePointsTabState extends State<SafePointsTab> {
                                 if (p.phone != null && p.phone!.isNotEmpty)
                                   IconButton(
                                     tooltip: 'Call',
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 34,
+                                      height: 34,
+                                    ),
+                                    padding: EdgeInsets.zero,
                                     icon: const Icon(
                                       Icons.call,
                                       color: Colors.greenAccent,
-                                      size: 20,
+                                      size: 18,
                                     ),
                                     onPressed: () => _emergencyService
                                         .callPhoneNumber(p.phone!),
                                   ),
                                 IconButton(
                                   tooltip: 'Open in OpenStreetMap',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 34,
+                                    height: 34,
+                                  ),
+                                  padding: EdgeInsets.zero,
                                   icon: const Icon(
                                     Icons.directions,
                                     color: Color(0xFFFF1E00),
-                                    size: 22,
+                                    size: 18,
                                   ),
                                   onPressed: () => launchUrl(
                                     Uri.parse(p.openStreetMapUrl),

@@ -38,13 +38,18 @@ Future<void> main() async {
         url: supabaseUrl,
         publishableKey: supabaseAnonKey,
       );
+      debugPrint(
+        'Rely: Supabase initialized from '
+        '${Env.isLoaded ? 'asset .env' : 'compile-time --dart-define values'}.',
+      );
     } catch (e) {
       debugPrint('Rely: Supabase initialization failed: $e');
     }
   } else {
     debugPrint(
       'Rely: Supabase is not configured. Add SUPABASE_URL and '
-      'SUPABASE_ANON_KEY (or VITE_ aliases) to .env.',
+      'SUPABASE_ANON_KEY to .env, or build web with '
+      '`flutter build web --release --dart-define-from-file=.env`.',
     );
   }
 

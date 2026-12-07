@@ -169,7 +169,7 @@ CREATE TABLE public.emergency_events (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
   contact_id UUID REFERENCES public.emergency_contacts(id) ON DELETE SET NULL,
   phone_number TEXT NOT NULL,
-  event_type VARCHAR(50) NOT NULL DEFAULT 'sos' CHECK (event_type IN ('sos', 'check_in', 'duress')),
+  event_type VARCHAR(50) NOT NULL DEFAULT 'sos' CHECK (event_type IN ('sos', 'check_in', 'duress', 'demo_test')),
   status VARCHAR(50) NOT NULL DEFAULT 'sent' CHECK (status IN ('sent', 'delivered', 'read', 'failed', 'expired', 'resolved')),
   location_latitude DECIMAL(10, 6),
   location_longitude DECIMAL(10, 6),
@@ -301,16 +301,37 @@ CREATE TRIGGER on_auth_user_created
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
 
 -- =============================================
--- 12. BACKFILL EXISTING AUTH USERS & CONFIRM UNVERIFIED ACCOUNTS
--- Fixes "Please verify your email address before signing in." for accounts
--- already created in Supabase Auth before running this script.
--- (Also disable "Confirm email" under Authentication -> Providers -> Email
---  in the Supabase Dashboard if you want future signups to log in immediately.)
+-- 12. WHERE PASSWORDS LIVE (READ THIS FIRST)
+-- =============================================
+-- IMPORTANT: Supabase Auth (GoTrue) stores the bcrypt password hash in
+--   auth.users.encrypted_password
+-- public.users has NO password/hash column at all - it only holds the profile.
+--
+-- The Flutter app never hashes or stores passwords itself:
+--   * signUp()           -> supabase.auth.signUp(email, password, ...)  (GoTrue hashes)
+--   * signIn()           -> supabase.auth.signInWithPassword(email, password) (GoTrue verifies)
+--   * resetPassword()    -> supabase.auth.resetPasswordForEmail(email)
+--
+-- Therefore "Invalid login credentials" is always one of:
+--   1. the auth.users row is unconfirmed (fixed in section 13),
+--   2. the password does not match the stored hash (fixed in section 15), or
+--   3. the email belongs to a different Supabase project than .env points to.
+-- It is NEVER because of a public.users password column.
+
+-- =============================================
+-- 13. CONFIRM UNVERIFIED ACCOUNTS
+-- Fixes "Email not confirmed" / "Please verify your email address".
+-- (You can also disable "Confirm email" under
+--  Authentication -> Providers -> Email in the Supabase Dashboard.)
 -- =============================================
 UPDATE auth.users
 SET email_confirmed_at = COALESCE(email_confirmed_at, NOW())
 WHERE email_confirmed_at IS NULL;
 
+-- =============================================
+-- 14. BACKFILL / SYNC MISSING public.users ROWS
+-- Recreates profile rows for auth users created before this script ran.
+-- =============================================
 INSERT INTO public.users (id, full_name, username, email_verified)
 SELECT
   au.id,
@@ -322,4 +343,49 @@ SELECT
   END,
   TRUE
 FROM auth.users au
-ON CONFLICT (id) DO UPDATE SET email_verified = TRUE;
+ON CONFLICT (id) DO UPDATE SET
+  email_verified = TRUE,
+  full_name = COALESCE(users.full_name, EXCLUDED.full_name);
+
+-- =============================================
+-- 15. OPTIONAL SAFE HELPER: RESET A TEST USER'S PASSWORD HASH
+-- =============================================
+-- Use this ONLY when you are sure the email/password are correct but GoTrue
+-- still returns "Invalid login credentials" (i.e. the stored hash was
+-- overwritten/mismatched during an earlier test).
+--
+-- pgcrypto (enabled at the top of this file) provides crypt() and gen_salt().
+-- bcrypt ('bf') is the same algorithm GoTrue uses, so the app's normal
+-- signInWithPassword() will verify against this hash immediately.
+--
+-- 15a. Inspect recent auth users (safe, read-only):
+-- SELECT id, email, email_confirmed_at,
+--        (encrypted_password IS NOT NULL) AS has_password,
+--        created_at, last_sign_in_at
+-- FROM auth.users
+-- ORDER BY created_at DESC
+-- LIMIT 20;
+--
+-- 15b. Reset one test account. Replace BOTH literals, then run just this block:
+--
+-- UPDATE auth.users
+-- SET
+--   encrypted_password = crypt('YourNewPassword', gen_salt('bf')),
+--   email_confirmed_at = COALESCE(email_confirmed_at, NOW()),
+--   updated_at         = NOW(),
+--   banned_until       = NULL,
+--   deleted_at         = NULL
+-- WHERE lower(email) = lower('test@example.com');
+--
+-- 15c. Verify the reset (optional):
+-- SELECT email, email_confirmed_at,
+--        (encrypted_password = crypt('YourNewPassword', encrypted_password)) AS password_matches
+-- FROM auth.users
+-- WHERE lower(email) = lower('test@example.com');
+
+-- 16. DEMO / TEST MODE: allow demo location SMS events in emergency_events.
+ALTER TABLE public.emergency_events
+  DROP CONSTRAINT IF EXISTS emergency_events_event_type_check;
+ALTER TABLE public.emergency_events
+  ADD CONSTRAINT emergency_events_event_type_check
+  CHECK (event_type IN ('sos', 'check_in', 'duress', 'demo_test'));

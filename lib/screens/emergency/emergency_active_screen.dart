@@ -33,6 +33,37 @@ class EmergencyActiveScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          if (result.demoRedirected) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A1A05),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFFFB020)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.science_outlined,
+                    color: Color(0xFFFFB020),
+                    size: 22,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'DEMO MODE: Redirected ${result.requestedNumber} -> ${result.emergencyNumber}',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(

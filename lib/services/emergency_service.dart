@@ -17,6 +17,9 @@ class EmergencyDispatchResult {
     required this.dispatchedAt,
     required this.emergencyNumber,
     required this.persistedToBackend,
+    this.requestedNumber = '',
+    this.demoRedirected = false,
+    this.smsTarget = '',
   });
 
   final LocationResult location;
@@ -25,6 +28,14 @@ class EmergencyDispatchResult {
   final DateTime dispatchedAt;
   final String emergencyNumber;
   final bool persistedToBackend;
+
+  /// The number the user settings asked to dial (e.g. `1122`), before any
+  /// Demo Mode redirect.
+  final String requestedNumber;
+  final bool demoRedirected;
+
+  /// Primary contact / demo number that received the location SMS.
+  final String smsTarget;
 }
 
 class EmergencyService {
@@ -51,6 +62,66 @@ class EmergencyService {
     }
   }
 
+  /// Emergency short codes that Demo Mode is allowed to intercept. Contact
+  /// numbers and safe-point numbers are never rewritten.
+  static const Set<String> _emergencyShortCodes = {
+    '1122',
+    '15',
+    '16',
+    '911',
+    '115',
+    '130',
+    '128',
+    '102',
+    '108',
+  };
+
+  static String _cleanNumber(String raw) =>
+      raw.replaceAll(RegExp(r'[^0-9+]'), '');
+
+  static bool isEmergencyNumber(String rawNumber) {
+    final cleaned = _cleanNumber(rawNumber);
+    if (cleaned.isEmpty) return false;
+    return _emergencyShortCodes.contains(cleaned) ||
+        cleaned.startsWith('1122');
+  }
+
+  /// The single source of truth for every emergency dial target.
+  ///
+  /// When Demo/Test Mode is on (the default), real emergency short codes such
+  /// as `1122`, `15`, or `911` are replaced with the user's Demo Test Phone
+  /// Number so a presentation never calls real emergency services. Normal
+  /// contact numbers pass through unchanged.
+  static Future<String> resolveDialNumber(String rawNumber) async {
+    final cleaned = _cleanNumber(rawNumber);
+    final requested = cleaned.isEmpty ? rawNumber.trim() : cleaned;
+    if (!isEmergencyNumber(requested)) return requested;
+
+    final settings = await SettingsService().load();
+    if (!settings.demoModeEnabled) return requested;
+
+    final testNumber = _cleanNumber(settings.demoTestNumber);
+    return testNumber.isEmpty ? requested : testNumber;
+  }
+
+  /// Chooses the number that receives the location SMS: the Demo Test Number
+  /// while Demo Mode is on, otherwise the primary emergency contact.
+  Future<String> _resolveSmsTarget(
+    List<Map<String, dynamic>> contacts,
+    AppSettings settings,
+  ) async {
+    if (settings.demoModeEnabled) {
+      final demoNumber = _cleanNumber(settings.demoTestNumber);
+      if (demoNumber.isNotEmpty) return demoNumber;
+    }
+    if (contacts.isEmpty) return '';
+    final primary = contacts.firstWhere(
+      (contact) => contact['is_primary'] == true,
+      orElse: () => contacts.first,
+    );
+    return _cleanNumber((primary['phone_number'] ?? '').toString());
+  }
+
   /// Triggers emergency SOS with a cancellable countdown modal.
   /// Returns an [EmergencyDispatchResult] if sent, or null if cancelled.
   Future<EmergencyDispatchResult?> triggerSOS({
@@ -69,6 +140,16 @@ class EmergencyService {
       if (confirmed != true) return null;
     }
 
+    final resolvedNumber = await resolveDialNumber(settings.emergencyNumber);
+    if (context.mounted &&
+        resolvedNumber != _cleanNumber(settings.emergencyNumber)) {
+      await _showDemoRedirectDialog(
+        context,
+        requested: settings.emergencyNumber,
+        resolved: resolvedNumber,
+      );
+    }
+
     return dispatchEmergencyAlert(
       eventType: eventType,
       emergencyNumber: settings.emergencyNumber,
@@ -84,13 +165,19 @@ class EmergencyService {
     );
   }
 
-  /// Dispatches the location + emergency alert records to Supabase and local history.
+  /// Dispatches the location + emergency alert records to Supabase and local
+  /// history, then opens the pre-filled location SMS to the primary contact
+  /// (or the Demo Test Number while Demo Mode is on).
   Future<EmergencyDispatchResult> dispatchEmergencyAlert({
     required String eventType,
     String emergencyNumber = '1122',
   }) async {
+    final settings = await _settingsService.load();
+    final requestedNumber = _cleanNumber(emergencyNumber);
+    final resolvedNumber = await resolveDialNumber(emergencyNumber);
     final location = await _locationService.getCurrentLocation();
     final contacts = await _contactsService.getContacts();
+    final smsTarget = await _resolveSmsTarget(contacts, settings);
     final now = DateTime.now();
 
     var persisted = false;
@@ -102,7 +189,7 @@ class EmergencyService {
         if (contacts.isEmpty) {
           await client.from('emergency_events').insert({
             'user_id': user.id,
-            'phone_number': emergencyNumber,
+            'phone_number': resolvedNumber,
             'location_latitude': location.latitude,
             'location_longitude': location.longitude,
             'location_accuracy': location.accuracyMeters,
@@ -117,7 +204,7 @@ class EmergencyService {
               'user_id': user.id,
               if ((contact['id'] ?? '').toString().isNotEmpty)
                 'contact_id': contact['id'],
-              'phone_number': contact['phone_number'] ?? emergencyNumber,
+              'phone_number': contact['phone_number'] ?? resolvedNumber,
               'location_latitude': location.latitude,
               'location_longitude': location.longitude,
               'location_accuracy': location.accuracyMeters,
@@ -131,6 +218,15 @@ class EmergencyService {
       } catch (_) {
         persisted = false;
       }
+    }
+
+    // Open the native SMS composer with the live Google Maps link.
+    if (smsTarget.isNotEmpty) {
+      await _openLocationSms(
+        smsTarget,
+        location,
+        prefix: 'RELY EMERGENCY ALERT: I need help.',
+      );
     }
 
     await _historyService.recordLocal(
@@ -150,34 +246,128 @@ class EmergencyService {
       contacts: contacts,
       eventType: eventType,
       dispatchedAt: now,
-      emergencyNumber: emergencyNumber,
+      emergencyNumber: resolvedNumber,
       persistedToBackend: persisted,
+      requestedNumber: requestedNumber,
+      demoRedirected: resolvedNumber != requestedNumber,
+      smsTarget: smsTarget,
     );
   }
 
   /// Launches the native phone dialer for emergency escalation (FR 6).
   Future<bool> callPhoneNumber(String phoneNumber) async {
-    final cleaned = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (cleaned.isEmpty) return false;
-    final uri = Uri(scheme: 'tel', path: cleaned);
-    return launchUrl(uri);
+    final resolved = await resolveDialNumber(phoneNumber);
+    if (resolved.isEmpty) return false;
+    final uri = Uri(scheme: 'tel', path: resolved);
+    try {
+      return await launchUrl(uri);
+    } catch (_) {
+      return false;
+    }
   }
 
-  /// Opens SMS fallback pre-filled with the user's live location link (Section 3.3).
+  /// Opens SMS fallback pre-filled with the user's live location link.
   Future<bool> sendSmsFallback({
     required String phoneNumber,
     required LocationResult location,
   }) async {
-    final cleaned = phoneNumber.replaceAll(RegExp(r'[^0-9+]'), '');
+    return _openLocationSms(phoneNumber, location, prefix: 'RELY EMERGENCY ALERT: I need help.');
+  }
+
+  /// Demo panel helper: fetches GPS, logs the demo event, and opens a pre-filled
+  /// location SMS to the Demo Test Number (or the primary contact). Returns the
+  /// target number, or null when no target is configured.
+  Future<String?> sendTestLocationSms() async {
+    final settings = await _settingsService.load();
+    final contacts = await _contactsService.getContacts();
+    final target = await _resolveSmsTarget(contacts, settings);
+    if (target.isEmpty) return null;
+
+    final location = await _locationService.getCurrentLocation();
+
+    final client = _client;
+    final user = client?.auth.currentUser;
+    if (client != null && user != null) {
+      try {
+        await client.from('emergency_events').insert({
+          'user_id': user.id,
+          'phone_number': target,
+          'location_latitude': location.latitude,
+          'location_longitude': location.longitude,
+          'location_accuracy': location.accuracyMeters,
+          'event_type': 'demo_test',
+          'status': 'sent',
+          'sent_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      } catch (_) {
+        // The SMS still opens even when the demo log cannot be persisted.
+      }
+    }
+
+    await _openLocationSms(
+      target,
+      location,
+      prefix: 'RELY TEST LOCATION (Demo Mode).',
+    );
+    return target;
+  }
+
+  Future<bool> _openLocationSms(
+    String phoneNumber,
+    LocationResult location, {
+    required String prefix,
+  }) async {
+    final cleaned = _cleanNumber(phoneNumber);
     if (cleaned.isEmpty) return false;
     final message =
-        'RELY EMERGENCY ALERT: I need help. My current location is ${location.openStreetMapUrl} (${location.formattedCoords}).';
+        '$prefix My current location: ${location.googleMapsUrl} (${location.formattedCoords}).';
     final uri = Uri(
       scheme: 'sms',
       path: cleaned,
       queryParameters: {'body': message},
     );
-    return launchUrl(uri);
+    try {
+      return await launchUrl(uri);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _showDemoRedirectDialog(
+    BuildContext context, {
+    required String requested,
+    required String resolved,
+  }) async {
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF161616),
+        title: Text(
+          'DEMO MODE',
+          style: GoogleFonts.montserrat(
+            color: const Color(0xFFFF1E00),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: Text(
+          'Redirected $requested -> $resolved',
+          style: GoogleFonts.montserrat(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              'OK',
+              style: GoogleFonts.montserrat(
+                color: const Color(0xFFFF1E00),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<bool?> _showCountdownDialog(

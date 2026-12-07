@@ -10,6 +10,8 @@ class AppSettings {
     this.duressPinEnabled = false,
     this.duressPin = '',
     this.normalPin = '1234',
+    this.demoModeEnabled = true,
+    this.demoTestNumber = '03001234567',
   });
 
   final int sosCountdownSeconds;
@@ -20,6 +22,8 @@ class AppSettings {
   final bool duressPinEnabled;
   final String duressPin;
   final String normalPin;
+  final bool demoModeEnabled;
+  final String demoTestNumber;
 
   AppSettings copyWith({
     int? sosCountdownSeconds,
@@ -30,6 +34,8 @@ class AppSettings {
     bool? duressPinEnabled,
     String? duressPin,
     String? normalPin,
+    bool? demoModeEnabled,
+    String? demoTestNumber,
   }) {
     return AppSettings(
       sosCountdownSeconds: sosCountdownSeconds ?? this.sosCountdownSeconds,
@@ -41,6 +47,8 @@ class AppSettings {
       duressPinEnabled: duressPinEnabled ?? this.duressPinEnabled,
       duressPin: duressPin ?? this.duressPin,
       normalPin: normalPin ?? this.normalPin,
+      demoModeEnabled: demoModeEnabled ?? this.demoModeEnabled,
+      demoTestNumber: demoTestNumber ?? this.demoTestNumber,
     );
   }
 }
@@ -55,6 +63,8 @@ class SettingsService {
   static const _kDuressEnabled = 'rely_duress_enabled';
   static const _kDuressPin = 'rely_duress_pin';
   static const _kNormalPin = 'rely_normal_pin';
+  static const _kDemoMode = 'rely_demo_mode';
+  static const _kDemoTestNumber = 'rely_demo_test_number';
 
   Future<AppSettings> load() async {
     try {
@@ -68,6 +78,9 @@ class SettingsService {
         duressPinEnabled: prefs.getBool(_kDuressEnabled) ?? false,
         duressPin: prefs.getString(_kDuressPin) ?? '',
         normalPin: prefs.getString(_kNormalPin) ?? '1234',
+        demoModeEnabled: prefs.getBool(_kDemoMode) ?? true,
+        demoTestNumber:
+            prefs.getString(_kDemoTestNumber) ?? '03001234567',
       );
     } catch (_) {
       return const AppSettings();
@@ -84,5 +97,7 @@ class SettingsService {
     await prefs.setBool(_kDuressEnabled, settings.duressPinEnabled);
     await prefs.setString(_kDuressPin, settings.duressPin);
     await prefs.setString(_kNormalPin, settings.normalPin);
+    await prefs.setBool(_kDemoMode, settings.demoModeEnabled);
+    await prefs.setString(_kDemoTestNumber, settings.demoTestNumber);
   }
 }

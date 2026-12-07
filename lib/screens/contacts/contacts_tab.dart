@@ -218,14 +218,19 @@ class _ContactsTabState extends State<ContactsTab> {
                   children: [
                     Text(
                       'Emergency Contacts',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.montserrat(
                         color: Colors.white,
                         fontSize: 20,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       'Alerted automatically during SOS & Check-In',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.montserrat(
                         color: Colors.white60,
                         fontSize: 12,
@@ -237,19 +242,23 @@ class _ContactsTabState extends State<ContactsTab> {
               const SizedBox(width: 12),
               ElevatedButton.icon(
                 onPressed: () => _openContactDialog(),
-                icon: const Icon(Icons.person_add, size: 18),
-                label: const Text('Add'),
+                icon: const Icon(Icons.person_add, size: 16),
+                label: Text(
+                  'Add',
+                  style: GoogleFonts.montserrat(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFFF1E00),
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
-                    vertical: 10,
+                    vertical: 12,
                   ),
                   visualDensity: VisualDensity.compact,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                  shape: const StadiumBorder(),
                 ),
               ),
             ],
@@ -275,33 +284,44 @@ class _ContactsTabState extends State<ContactsTab> {
                       ? Center(
                           child: Padding(
                             padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.group_add_outlined,
-                                  size: 56,
-                                  color: Colors.white38,
+                            child: Container(
+                              padding: const EdgeInsets.all(24),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF161616),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.08),
                                 ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'No emergency contacts yet',
-                                  style: GoogleFonts.montserrat(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.group_add_outlined,
+                                    size: 56,
+                                    color: Colors.white38,
                                   ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Add trusted friends or family to receive live location alerts when SOS is triggered.',
-                                  style: GoogleFonts.montserrat(
-                                    color: Colors.white60,
-                                    fontSize: 13,
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'No emergency contacts yet',
+                                    style: GoogleFonts.montserrat(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Add trusted friends or family to receive live location alerts when SOS is triggered.',
+                                    style: GoogleFonts.montserrat(
+                                      color: Colors.white60,
+                                      fontSize: 13,
+                                      height: 1.4,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         )
@@ -319,108 +339,158 @@ class _ContactsTabState extends State<ContactsTab> {
                                   c['alert_type'].toString().toUpperCase();
                               final isPrimary = c['is_primary'] == true;
 
-                              return Card(
-                                color: const Color(0xFF161616),
+                              return Container(
                                 margin: const EdgeInsets.only(bottom: 10),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                  side: BorderSide(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF161616),
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
                                     color: isPrimary
                                         ? const Color(0xFFFF1E00)
-                                        : Colors.white10,
+                                        : Colors.white.withValues(alpha: 0.08),
                                   ),
                                 ),
-                                child: ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    12,
+                                    6,
+                                    12,
                                   ),
-                                  leading: CircleAvatar(
-                                    backgroundColor: isPrimary
-                                        ? const Color(0xFFFF1E00)
-                                        : const Color(0xFF242426),
-                                    child: Text(
-                                      name.isNotEmpty
-                                          ? name[0].toUpperCase()
-                                          : '?',
-                                      style: GoogleFonts.montserrat(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  title: Row(
+                                  child: Row(
                                     children: [
-                                      Flexible(
+                                      CircleAvatar(
+                                        radius: 20,
+                                        backgroundColor: isPrimary
+                                            ? const Color(0xFFFF1E00)
+                                            : const Color(0xFF242426),
                                         child: Text(
-                                          name,
+                                          name.isNotEmpty
+                                              ? name[0].toUpperCase()
+                                              : '?',
                                           style: GoogleFonts.montserrat(
                                             color: Colors.white,
                                             fontWeight: FontWeight.w700,
                                           ),
-                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
-                                      if (isPrimary) ...[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFFF1E00),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            'PRIMARY',
-                                            style: GoogleFonts.montserrat(
-                                              color: Colors.white,
-                                              fontSize: 9,
-                                              fontWeight: FontWeight.w800,
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: GoogleFonts.montserrat(
+                                                      color: Colors.white,
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (isPrimary) ...[
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets
+                                                            .symmetric(
+                                                      horizontal: 7,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(
+                                                        0xFFFF1E00,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            999,
+                                                          ),
+                                                    ),
+                                                    child:
+                                                        Text(
+                                                          'PRIMARY',
+                                                          style: GoogleFonts.montserrat(
+                                                            color:
+                                                                Colors.white,
+                                                            fontSize: 8.5,
+                                                            fontWeight:
+                                                                FontWeight
+                                                                    .w800,
+                                                            letterSpacing: 0.5,
+                                                          ),
+                                                        ),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
-                                          ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '$phone • $alertType',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.montserrat(
+                                                color: Colors.white60,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ],
-                                    ],
-                                  ),
-                                  subtitle: Text(
-                                    '$phone • $alertType',
-                                    style: GoogleFonts.montserrat(
-                                      color: Colors.white70,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
+                                      ),
                                       IconButton(
                                         tooltip: 'Call',
+                                        visualDensity: VisualDensity.compact,
+                                        constraints:
+                                            const BoxConstraints.tightFor(
+                                              width: 34,
+                                              height: 34,
+                                            ),
+                                        padding: EdgeInsets.zero,
                                         icon: const Icon(
                                           Icons.call,
                                           color: Colors.greenAccent,
-                                          size: 20,
+                                          size: 18,
                                         ),
                                         onPressed: () => _emergencyService
                                             .callPhoneNumber(phone),
                                       ),
                                       IconButton(
                                         tooltip: 'Edit',
+                                        visualDensity: VisualDensity.compact,
+                                        constraints:
+                                            const BoxConstraints.tightFor(
+                                              width: 34,
+                                              height: 34,
+                                            ),
+                                        padding: EdgeInsets.zero,
                                         icon: const Icon(
                                           Icons.edit_outlined,
                                           color: Colors.white70,
-                                          size: 20,
+                                          size: 18,
                                         ),
                                         onPressed: () =>
                                             _openContactDialog(existing: c),
                                       ),
                                       IconButton(
                                         tooltip: 'Delete',
+                                        visualDensity: VisualDensity.compact,
+                                        constraints:
+                                            const BoxConstraints.tightFor(
+                                              width: 34,
+                                              height: 34,
+                                            ),
+                                        padding: EdgeInsets.zero,
                                         icon: const Icon(
                                           Icons.delete_outline,
                                           color: Color(0xFFFF5940),
-                                          size: 20,
+                                          size: 18,
                                         ),
                                         onPressed: () => _deleteContact(c),
                                       ),
