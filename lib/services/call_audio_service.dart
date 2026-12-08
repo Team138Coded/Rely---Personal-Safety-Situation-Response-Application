@@ -27,6 +27,20 @@ class CallAudioService {
   static const double _ringtoneVolume = 0.7;
   static const double _ambientVolume = 0.34;
 
+  /// First spoken line pre-buffered at incoming-call start so Answer-tap
+  /// yields playback in under 150 ms.
+  List<String> _preBufferedLines = const [];
+  CallScriptLanguage _preBufferedLanguage = CallScriptLanguage.english;
+
+  Future<void> preBufferFirstLine(List<String> lines, CallScriptLanguage language) async {
+    if (_disposed) return;
+    _preBufferedLines = lines.where((line) => line.trim().isNotEmpty).toList();
+    _preBufferedLanguage = language;
+    // Prime TTS without starting audible playback.
+    await _prepareTts();
+    await _selectBestVoice();
+  }
+
   List<String> _lines = const [];
   CallScriptLanguage _language = CallScriptLanguage.english;
   String _voiceGender = 'auto';

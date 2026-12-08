@@ -16,6 +16,7 @@ import 'package:relyapp/services/auth_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/services/settings_service.dart';
 import 'package:relyapp/services/sms_sender_background.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -46,10 +47,14 @@ class _HomeScreenState extends State<HomeScreen> {
   String _email = '';
   String _initials = 'RU';
 
+  bool _demoModeEnabled = false;
+  String _demoContact = '';
+
   @override
   void initState() {
     super.initState();
     _loadProfile();
+    _loadDemoSettings();
     unawaited(SmsSenderBackground.instance.requestPermissions());
     _checkInService.onEscalationTriggered = _handleCheckInEscalation;
     _authSubscription = _authService.authStateChanges.listen(
@@ -81,6 +86,25 @@ class _HomeScreenState extends State<HomeScreen> {
       _email = profile['email'] ?? '';
       _initials = profile['initials'] ?? 'RU';
     });
+  }
+
+  Future<void> _loadDemoSettings() async {
+    final settings = await SettingsService().load();
+    final demoContact = EmergencyService.resolveDemoContact(settings: settings);
+    if (!mounted) return;
+    setState(() {
+      _demoModeEnabled = settings.demoModeEnabled;
+      _demoContact = demoContact;
+    });
+  }
+
+  Future<void> _openSettings({String? section}) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(initialSection: section ?? 'all'),
+      ),
+    );
+    await _loadDemoSettings();
   }
 
   Future<void> _handleCheckInEscalation() async {
@@ -594,62 +618,118 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
-  /// "Welcome, {name}!" row plus the Uncertainty/Emergency mode pill.
+  /// "Welcome, {name}!" row plus the Uncertainty/Emergency mode pill and a
+  /// subtle Demo Mode banner when test routing is active.
   Widget _buildWelcomeHeader() {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: Text(
-            'Welcome, ${_username.split(' ').first}!',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.montserrat(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Welcome, ${_username.split(' ').first}!',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.montserrat(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                ),
+              ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Material(
+              color: const Color(0xFF161616),
+              shape: const StadiumBorder(
+                side: BorderSide(color: Color(0xFFFF1E00)),
+              ),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: () {
+                  setState(() => _isUncertaintyMode = !_isUncertaintyMode);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _isUncertaintyMode
+                            ? Icons.shield_outlined
+                            : Icons.call_split,
+                        size: 14,
+                        color: const Color(0xFFFF1E00),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _isUncertaintyMode ? 'UNCERTAINTY' : 'EMERGENCY',
+                        style: GoogleFonts.montserrat(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 10),
-        Material(
-          color: const Color(0xFF161616),
-          shape: const StadiumBorder(
-            side: BorderSide(color: Color(0xFFFF1E00)),
+        if (_demoModeEnabled) ...[
+          const SizedBox(height: 10),
+          _buildDemoBanner(),
+        ],
+      ],
+    );
+  }
+
+  /// Subtle Demo Mode banner showing the resolved DEMO_CONTACT (`.env` first,
+  /// then the Settings demo number) or a warning when none is configured.
+  Widget _buildDemoBanner() {
+    final hasContact = _demoContact.isNotEmpty;
+    final accent = hasContact
+        ? const Color(0xFFFF1E00)
+        : const Color(0xFFFFB020);
+    final label = hasContact
+        ? 'DEMO MODE ACTIVE • Alerts route to $_demoContact'
+        : 'DEMO MODE ACTIVE • No DEMO_CONTACT set — emergency dialing is blocked';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            hasContact ? Icons.science_outlined : Icons.warning_amber_rounded,
+            color: accent,
+            size: 14,
           ),
-          child: InkWell(
-            customBorder: const StadiumBorder(),
-            onTap: () {
-              setState(() => _isUncertaintyMode = !_isUncertaintyMode);
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _isUncertaintyMode
-                        ? Icons.shield_outlined
-                        : Icons.call_split,
-                    size: 14,
-                    color: const Color(0xFFFF1E00),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _isUncertaintyMode ? 'UNCERTAINTY' : 'EMERGENCY',
-                    style: GoogleFonts.montserrat(
-                      color: Colors.white,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                    ),
-                  ),
-                ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.montserrat(
+                color: hasContact ? Colors.white70 : const Color(0xFFFFD18A),
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1042,19 +1122,11 @@ class _HomeScreenState extends State<HomeScreen> {
           }),
           _drawerTile(Icons.security, 'Emergency Settings', () {
             Navigator.pop(context);
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const SettingsScreen(initialSection: 'sos'),
-              ),
-            );
+            _openSettings(section: 'sos');
           }),
           _drawerTile(Icons.science_outlined, 'Demo / Test Mode', () {
             Navigator.pop(context);
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const SettingsScreen(initialSection: 'demo'),
-              ),
-            );
+            _openSettings(section: 'demo');
           }),
           _drawerTile(Icons.pin, 'Set Duress PIN', () {
             Navigator.pop(context);
@@ -1074,9 +1146,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _drawerSectionLabel('PREFERENCES'),
           _drawerTile(Icons.settings, 'General Settings', () {
             Navigator.pop(context);
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-            );
+            _openSettings();
           }),
           _drawerTile(Icons.help_outline, 'Help', () {
             Navigator.pop(context);

@@ -109,8 +109,11 @@ class Env {
 
   /// Demo/test phone number from `.env`, or the compiled `--dart-define`
   /// fallback used by Web deployments. When null/empty, settings provide it.
-  static String? get demoContact =>
-      optional('DEMO_CONTACT') ?? _usable(_builtInDemoContact);
+  static String? get demoContact {
+    final raw = optional('DEMO_CONTACT') ?? _builtInDemoContact;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   /// True when auth keys are available from either the asset or compile-time
   /// defines. Useful for startup diagnostics.

@@ -68,25 +68,49 @@ class EmergencyService {
   /// Emergency short codes that Demo Mode is allowed to intercept. Contact
   /// numbers and safe-point numbers are never rewritten.
   static const Set<String> _emergencyShortCodes = {
+    '112',
     '1122',
+    '911',
     '15',
     '16',
-    '911',
     '115',
     '130',
     '128',
     '102',
     '108',
+    '100',
+    '101',
+    '199',
+    '1091',
+    '1093',
+    '1098',
+    '1033',
   };
 
   static String _cleanNumber(String raw) =>
       raw.replaceAll(RegExp(r'[^0-9+]'), '');
 
+  /// Strips international dialling prefixes so `+92 15` and `0092 1122` are
+  /// still recognised as emergency helplines.
+  static String _normalizeEmergencyNumber(String cleaned) {
+    var value = cleaned;
+    if (value.startsWith('+')) value = value.substring(1);
+    if (value.startsWith('00')) value = value.substring(2);
+    if (value.startsWith('92') && value.length <= 6) {
+      value = value.substring(2);
+    }
+    return value;
+  }
+
   static bool isEmergencyNumber(String rawNumber) {
     final cleaned = _cleanNumber(rawNumber);
     if (cleaned.isEmpty) return false;
-    return _emergencyShortCodes.contains(cleaned) ||
-        cleaned.startsWith('1122');
+    final normalized = _normalizeEmergencyNumber(cleaned);
+    if (_emergencyShortCodes.contains(normalized)) return true;
+    // Helpline numbers with extensions/suffixes (e.g. 1122-123).
+    return normalized.startsWith('1122') ||
+        (normalized.startsWith('112') && normalized.length <= 5) ||
+        (normalized.startsWith('911') && normalized.length <= 5);
   }
 
   /// The single source of truth for every emergency dial target.
@@ -98,13 +122,27 @@ class EmergencyService {
   static Future<String> resolveDialNumber(String rawNumber) async {
     final cleaned = _cleanNumber(rawNumber);
     final requested = cleaned.isEmpty ? rawNumber.trim() : cleaned;
-    if (!isEmergencyNumber(requested)) return requested;
 
     final settings = await SettingsService().load();
+    final configuredEmergency = _cleanNumber(settings.emergencyNumber);
+    final matchesConfiguredEmergency = configuredEmergency.isNotEmpty &&
+        _normalizeEmergencyNumber(configuredEmergency) ==
+            _normalizeEmergencyNumber(requested);
+    if (!isEmergencyNumber(requested) && !matchesConfiguredEmergency) {
+      return requested;
+    }
+
     if (!settings.demoModeEnabled) return requested;
 
-    final demoNumber = _configuredDemoContact(settings);
-    if (demoNumber.isEmpty) return requested;
+    final demoNumber = resolveDemoContact(settings: settings);
+    if (demoNumber.isEmpty || isEmergencyNumber(demoNumber)) {
+      // Strict Demo Mode safety: never fall through to a live emergency line,
+      // and never route a "demo" call to another emergency helpline.
+      showGlobalSnackBar(
+        'DEMO MODE: No valid DEMO_CONTACT configured — emergency dialing blocked.',
+      );
+      return '';
+    }
 
     if (demoNumber != requested) {
       showGlobalSnackBar(
@@ -114,11 +152,17 @@ class EmergencyService {
     return demoNumber;
   }
 
-  static String _configuredDemoContact(AppSettings settings) {
+  /// Resolves the effective Demo Mode target: `.env` / `--dart-define`
+  /// `DEMO_CONTACT` first, then the demo number saved in Settings.
+  static String resolveDemoContact({AppSettings? settings}) {
     final envContact = _cleanNumber(Env.demoContact ?? '');
     if (envContact.isNotEmpty) return envContact;
+    if (settings == null) return '';
     return _cleanNumber(settings.demoTestNumber);
   }
+
+  static String _configuredDemoContact(AppSettings settings) =>
+      resolveDemoContact(settings: settings);
 
   /// Chooses the number that receives the location SMS: `DEMO_CONTACT` /
   /// Settings demo number while Demo Mode is on, otherwise the primary
@@ -159,6 +203,7 @@ class EmergencyService {
 
     final resolvedNumber = await resolveDialNumber(settings.emergencyNumber);
     if (context.mounted &&
+        resolvedNumber.isNotEmpty &&
         resolvedNumber != _cleanNumber(settings.emergencyNumber)) {
       await _showDemoRedirectDialog(
         context,
@@ -271,7 +316,8 @@ class EmergencyService {
       emergencyNumber: resolvedNumber,
       persistedToBackend: persisted,
       requestedNumber: requestedNumber,
-      demoRedirected: resolvedNumber != requestedNumber,
+      demoRedirected:
+          resolvedNumber.isNotEmpty && resolvedNumber != requestedNumber,
       smsTarget: smsTarget,
     );
   }
@@ -293,7 +339,13 @@ class EmergencyService {
     required String phoneNumber,
     required LocationResult location,
   }) async {
-    return _openLocationSms(phoneNumber, location, prefix: 'RELY EMERGENCY ALERT: I need help.');
+    final resolved = await resolveDialNumber(phoneNumber);
+    if (resolved.isEmpty) return false;
+    return _openLocationSms(
+      resolved,
+      location,
+      prefix: 'RELY EMERGENCY ALERT: I need help.',
+    );
   }
 
   /// Demo panel helper: fetches GPS, logs the demo event, and opens a pre-filled
@@ -341,7 +393,9 @@ class EmergencyService {
     LocationResult location, {
     required String prefix,
   }) async {
-    final cleaned = _cleanNumber(phoneNumber);
+    // Defense in depth: never message a live emergency helpline while Demo
+    // Mode is active, even if an upstream caller passed the raw number.
+    final cleaned = await resolveDialNumber(phoneNumber);
     if (cleaned.isEmpty) return;
 
     final message =
@@ -353,7 +407,7 @@ class EmergencyService {
     );
     if (sent) return;
 
-    await _openLocationSms(phoneNumber, location, prefix: prefix);
+    await _openLocationSms(cleaned, location, prefix: prefix);
   }
 
   Future<bool> _openLocationSms(

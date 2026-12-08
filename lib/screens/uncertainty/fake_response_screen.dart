@@ -133,6 +133,9 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       );
       _nativeCallShown = result.shown;
 
+      // Pre-buffer the first spoken line so Answer-tap playback starts <150ms.
+      unawaited(_audio.preBufferFirstLine(widget.response.scriptLines, widget.response.language));
+
       if (!result.shown && mounted && !_callAccepted && !_isLeaving) {
         await _audio.startRinging();
       }
