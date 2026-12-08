@@ -4,6 +4,7 @@ import 'package:relyapp/screens/auth/login.dart';
 import 'package:relyapp/screens/auth/signup.dart';
 import 'package:relyapp/screens/home/home.dart';
 import 'package:relyapp/screens/splash/splash.dart';
+import 'package:relyapp/services/checkin_notification_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/utils/app_messenger.dart';
 import 'package:relyapp/utils/env_utils.dart';
@@ -63,7 +64,9 @@ Future<void> main() async {
         : 'Rely: DEMO_CONTACT configured for Demo Mode interception.',
   );
 
+  await CheckInNotificationService.instance.initialize();
   await CheckInService.instance.restoreActiveTimer();
+  await CheckInNotificationService.instance.handleLaunchDetails();
   runApp(const RelyApp());
 }
 

@@ -53,6 +53,7 @@ dependencies:
   flutter_map: ^8.4.0
   latlong2: ^0.10.1
   web_socket_channel: ^3.0.3
+  flutter_local_notifications: ^23.0.4
 
 dev_dependencies:
   flutter_test:

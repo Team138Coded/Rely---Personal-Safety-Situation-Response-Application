@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:relyapp/services/checkin_notification_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/sms_sender_background.dart';
 
@@ -39,6 +40,9 @@ class _CheckInTabState extends State<CheckInTab> {
       // Ask for the background-SMS permission while the user is enabling the
       // Check-In safeguard so expiry alerts never wait on a manual tap.
       await SmsSenderBackground.instance.requestPermissions();
+      // Android 13+ notification + full-screen-intent permissions so the
+      // live lock-screen countdown and final alert can be shown.
+      await CheckInNotificationService.instance.requestPermissions();
       await _checkInService.startTimer(
         duration: _selectedSeconds,
         note: _noteController.text,

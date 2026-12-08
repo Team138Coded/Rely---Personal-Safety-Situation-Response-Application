@@ -30,19 +30,26 @@ class _SafePointsTabState extends State<SafePointsTab> {
 
   static const List<int> _radiusPresets = [5, 15, 25, 50, 100];
 
+  /// Widest supported custom radius. Every fetch caches this full window so
+  /// the slider and presets can filter locally between 5 km and 100 km
+  /// without another network round-trip.
+  static const double _maxRadiusKm = 100;
+
   @override
   void initState() {
     super.initState();
-    _loadSafePoints(radiusKm: 100);
+    _loadSafePoints();
   }
 
-  Future<void> _loadSafePoints({double? radiusKm}) async {
-    final queryRadius = radiusKm ?? _radiusKm;
-    setState(() => _loading = true);
-    // The initial fetch uses the widest supported window so the slider can
-    // filter instantly; releasing the slider re-queries the exact radius.
+  Future<void> _loadSafePoints() async {
+    if (_location == null && !_loading) {
+      setState(() => _loading = true);
+    }
+    // Always query the widest supported window; narrower radii are applied
+    // instantly by [_filteredPoints] so moving the slider never discards
+    // checkpoints that lie outside the previously selected radius.
     final res = await _safePointsService.findNearbySafePoints(
-      radiusKm: queryRadius,
+      radiusKm: _maxRadiusKm,
     );
     if (!mounted) return;
     setState(() {
@@ -50,7 +57,10 @@ class _SafePointsTabState extends State<SafePointsTab> {
       _points = res.points;
       _isOfflineFallback = res.isOfflineFallback;
       final visible = _filteredPoints;
-      _selectedPointId = visible.isNotEmpty ? visible.first.id : null;
+      final stillVisible = visible.any((p) => p.id == _selectedPointId);
+      if (!stillVisible) {
+        _selectedPointId = visible.isNotEmpty ? visible.first.id : null;
+      }
       _loading = false;
     });
   }
@@ -67,11 +77,11 @@ class _SafePointsTabState extends State<SafePointsTab> {
   }
 
   void _setRadius(double value) {
+    final radius = value.clamp(5.0, 100.0);
     setState(() {
-      _radiusKm = value;
+      _radiusKm = radius;
       final visible = _filteredPoints;
-      final stillVisible =
-          visible.any((p) => p.id == _selectedPointId);
+      final stillVisible = visible.any((p) => p.id == _selectedPointId);
       if (!stillVisible) {
         _selectedPointId = visible.isNotEmpty ? visible.first.id : null;
       }
@@ -158,11 +168,7 @@ class _SafePointsTabState extends State<SafePointsTab> {
               children: [
                 Row(
                   children: [
-                    const Icon(
-                      Icons.radar,
-                      color: Color(0xFFFF1E00),
-                      size: 18,
-                    ),
+                    const Icon(Icons.radar, color: Color(0xFFFF1E00), size: 18),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -214,7 +220,24 @@ class _SafePointsTabState extends State<SafePointsTab> {
                     divisions: 95,
                     label: '${_radiusKm.round()} km',
                     onChanged: _setRadius,
-                    onChangeEnd: (value) => _loadSafePoints(radiusKm: value),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: ['5 km', '100 km']
+                        .map(
+                          (t) => Text(
+                            t,
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white38,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        )
+                        .toList(),
                   ),
                 ),
                 Wrap(
@@ -253,115 +276,114 @@ class _SafePointsTabState extends State<SafePointsTab> {
                   child: CircularProgressIndicator(color: Color(0xFFFF1E00)),
                 )
               : visiblePoints.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No matching safe points within ${_radiusKm.round()} km. Increase the radius or adjust filters.',
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.montserrat(color: Colors.white70),
+              ? Center(
+                  child: Text(
+                    'No matching safe points within ${_radiusKm.round()} km. Increase the radius or adjust filters.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.montserrat(color: Colors.white70),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
+                  itemCount: visiblePoints.length,
+                  itemBuilder: (context, index) {
+                    final p = visiblePoints[index];
+                    final isSelected = p.id == _selectedPointId;
+                    final isPolice = p.type == SafePointType.police;
+                    return Card(
+                      color: const Color(0xFF161616),
+                      elevation: 0,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide(
+                          color: isSelected
+                              ? const Color(0xFFFF1E00)
+                              : Colors.white.withValues(alpha: 0.08),
+                        ),
                       ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                      itemCount: visiblePoints.length,
-                      itemBuilder: (context, index) {
-                        final p = visiblePoints[index];
-                        final isSelected = p.id == _selectedPointId;
-                        final isPolice = p.type == SafePointType.police;
-                        return Card(
-                          color: const Color(0xFF161616),
-                          elevation: 0,
-                          margin: const EdgeInsets.only(bottom: 10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(
-                              color: isSelected
-                                  ? const Color(0xFFFF1E00)
-                                  : Colors.white.withValues(alpha: 0.08),
-                            ),
+                      child: ListTile(
+                        onTap: () => setState(() => _selectedPointId = p.id),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        leading: CircleAvatar(
+                          backgroundColor: isPolice
+                              ? Colors.blueAccent.withValues(alpha: 0.2)
+                              : const Color(0xFFFF1E00).withValues(alpha: 0.2),
+                          child: Icon(
+                            isPolice
+                                ? Icons.local_police
+                                : Icons.local_hospital,
+                            color: isPolice
+                                ? Colors.lightBlueAccent
+                                : const Color(0xFFFF5940),
                           ),
-                          child: ListTile(
-                            onTap: () => setState(() => _selectedPointId = p.id),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            leading: CircleAvatar(
-                              backgroundColor: isPolice
-                                  ? Colors.blueAccent.withValues(alpha: 0.2)
-                                  : const Color(0xFFFF1E00)
-                                      .withValues(alpha: 0.2),
-                              child: Icon(
-                                isPolice
-                                    ? Icons.local_police
-                                    : Icons.local_hospital,
-                                color: isPolice
-                                    ? Colors.lightBlueAccent
-                                    : const Color(0xFFFF5940),
-                              ),
-                            ),
-                            title: Text(
-                              p.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.montserrat(
-                                color: Colors.white,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '${p.formattedDistance} • ${p.address}',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.montserrat(
-                                color: Colors.white60,
-                                fontSize: 12,
-                              ),
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (p.phone != null && p.phone!.isNotEmpty)
-                                  IconButton(
-                                    tooltip: 'Call',
-                                    visualDensity: VisualDensity.compact,
-                                    constraints: const BoxConstraints.tightFor(
-                                      width: 34,
-                                      height: 34,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    icon: const Icon(
-                                      Icons.call,
-                                      color: Colors.greenAccent,
-                                      size: 18,
-                                    ),
-                                    onPressed: () => _emergencyService
-                                        .callPhoneNumber(p.phone!),
-                                  ),
-                                IconButton(
-                                  tooltip: 'Open in OpenStreetMap',
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 34,
-                                    height: 34,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  icon: const Icon(
-                                    Icons.directions,
-                                    color: Color(0xFFFF1E00),
-                                    size: 18,
-                                  ),
-                                  onPressed: () => launchUrl(
-                                    Uri.parse(p.openStreetMapUrl),
-                                    mode: LaunchMode.externalApplication,
-                                  ),
+                        ),
+                        title: Text(
+                          p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.montserrat(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${p.formattedDistance} • ${p.address}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.montserrat(
+                            color: Colors.white60,
+                            fontSize: 12,
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (p.phone != null && p.phone!.isNotEmpty)
+                              IconButton(
+                                tooltip: 'Call',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 34,
+                                  height: 34,
                                 ),
-                              ],
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(
+                                  Icons.call,
+                                  color: Colors.greenAccent,
+                                  size: 18,
+                                ),
+                                onPressed: () =>
+                                    _emergencyService.callPhoneNumber(p.phone!),
+                              ),
+                            IconButton(
+                              tooltip: 'Open in OpenStreetMap',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 34,
+                              ),
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(
+                                Icons.directions,
+                                color: Color(0xFFFF1E00),
+                                size: 18,
+                              ),
+                              onPressed: () => launchUrl(
+                                Uri.parse(p.openStreetMapUrl),
+                                mode: LaunchMode.externalApplication,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
         ),
       ],
     );
@@ -426,8 +448,7 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
 
   static const String _userAgentPackageName = 'com.example.relyapp';
 
-  LatLng get _center =>
-      LatLng(widget.origin.latitude, widget.origin.longitude);
+  LatLng get _center => LatLng(widget.origin.latitude, widget.origin.longitude);
 
   /// Chooses a zoom level that fits the selected kilometre radius inside the
   /// map capsule, so the circle overlay always matches the slider value.
@@ -435,7 +456,8 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
     const visibleDiameterPx = 170.0;
     final metersPerPixel = (radiusKm * 2000) / visibleDiameterPx;
     final base =
-        156543.03392 * math.cos(latitude * (math.pi / 180)).abs().clamp(0.1, 1.0);
+        156543.03392 *
+        math.cos(latitude * (math.pi / 180)).abs().clamp(0.1, 1.0);
     final zoom = math.log(base / metersPerPixel) / math.ln2;
     return zoom.clamp(3.0, 17.5);
   }
@@ -454,7 +476,11 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
     if (oldWidget.radiusKm != widget.radiusKm ||
         oldWidget.origin.latitude != widget.origin.latitude ||
         oldWidget.origin.longitude != widget.origin.longitude) {
-      _recenter();
+      // Defer the controller move until after this frame: moving the map
+      // synchronously here can rebuild the map while its parent is building.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recenter();
+      });
     }
   }
 
@@ -498,8 +524,7 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
             children: [
               // CARTO dark basemap: high contrast over OpenStreetMap data.
               TileLayer(
-                urlTemplate:
-                    'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+                urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
                 subdomains: const ['a', 'b', 'c'],
                 userAgentPackageName: _userAgentPackageName,
                 maxNativeZoom: 19,

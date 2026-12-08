@@ -13,6 +13,7 @@ import 'package:relyapp/screens/settings/duress_lock_screen.dart';
 import 'package:relyapp/screens/settings/settings_screen.dart';
 import 'package:relyapp/screens/uncertainty/fake_response_screen.dart';
 import 'package:relyapp/services/auth_service.dart';
+import 'package:relyapp/services/checkin_notification_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/response_service.dart';
@@ -27,7 +28,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final AuthService _authService = AuthService();
   final ResponseService _responseService = ResponseService();
@@ -53,6 +54,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (_checkInService.hasRunningSession) {
+      _selectedNavIndex = 1;
+    }
+    CheckInNotificationService.instance.onOpenCheckIn = _openCheckInAlert;
     _loadProfile();
     _loadDemoSettings();
     unawaited(SmsSenderBackground.instance.requestPermissions());
@@ -63,7 +69,30 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // Recompute from the absolute expiry timestamp when returning to the
+    // foreground, then surface the Check-In lock-screen UI if still active.
+    _checkInService.refreshFromClock();
+    if (_checkInService.hasRunningSession && _selectedNavIndex != 1) {
+      setState(() => _selectedNavIndex = 1);
+    }
+  }
+
+  void _openCheckInAlert() {
+    if (!mounted) return;
+    if (_selectedNavIndex != 1) {
+      setState(() => _selectedNavIndex = 1);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (CheckInNotificationService.instance.onOpenCheckIn ==
+        _openCheckInAlert) {
+      CheckInNotificationService.instance.onOpenCheckIn = null;
+    }
     _authSubscription?.cancel();
     if (_checkInService.onEscalationTriggered == _handleCheckInEscalation) {
       _checkInService.onEscalationTriggered = null;
@@ -109,10 +138,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _handleCheckInEscalation() async {
     if (!mounted) return;
-    final result = await _emergencyService.dispatchEmergencyAlert(
-      eventType: 'check_in',
-    );
-    if (!mounted) return;
+    // CheckInService already dispatched the silent SMS + direct call so it
+    // works without the UI. Here we only present the Emergency screen.
+    final result = _checkInService.lastEscalationResult;
+    if (result == null) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => EmergencyActiveScreen(result: result),
@@ -613,9 +642,7 @@ class _HomeScreenState extends State<HomeScreen> {
   BoxDecoration _cardDecoration({Color? border}) => BoxDecoration(
     color: const Color(0xFF161616),
     borderRadius: BorderRadius.circular(18),
-    border: Border.all(
-      color: border ?? Colors.white.withValues(alpha: 0.08),
-    ),
+    border: Border.all(color: border ?? Colors.white.withValues(alpha: 0.08)),
   );
 
   /// "Welcome, {name}!" row plus the Uncertainty/Emergency mode pill and a
@@ -869,9 +896,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: const Icon(Icons.people_outline, size: 18),
                   label: Text(
                     'Contacts',
-                    style: GoogleFonts.montserrat(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: GoogleFonts.montserrat(fontWeight: FontWeight.w600),
                   ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
@@ -888,9 +913,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: const Icon(Icons.map_outlined, size: 18),
                   label: Text(
                     'Safe Points',
-                    style: GoogleFonts.montserrat(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: GoogleFonts.montserrat(fontWeight: FontWeight.w600),
                   ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.white,
@@ -1150,9 +1173,9 @@ class _HomeScreenState extends State<HomeScreen> {
           }),
           _drawerTile(Icons.help_outline, 'Help', () {
             Navigator.pop(context);
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const HelpScreen()),
-            );
+            Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const HelpScreen()));
           }),
           const SizedBox(height: 6),
           _drawerSectionLabel('ACCOUNT'),

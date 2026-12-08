@@ -3,7 +3,10 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_show_when_locked/flutter_show_when_locked.dart';
+import 'package:relyapp/services/checkin_notification_service.dart';
+import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/history_service.dart';
+import 'package:relyapp/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -20,6 +23,8 @@ class CheckInService extends ChangeNotifier {
   static const int graceDurationSeconds = 15;
 
   final HistoryService _historyService = HistoryService();
+  final CheckInNotificationService _notifications =
+      CheckInNotificationService.instance;
 
   Timer? _ticker;
   CheckInPhase _phase = CheckInPhase.idle;
@@ -30,6 +35,7 @@ class CheckInService extends ChangeNotifier {
   int _graceRemainingSeconds = 0;
   DateTime? _expiresAt;
   bool _lockScreenEngaged = false;
+  EmergencyDispatchResult? _lastEscalationResult;
 
   /// Registered by the root Home shell to show the escalation SOS flow.
   VoidCallback? onEscalationTriggered;
@@ -44,6 +50,10 @@ class CheckInService extends ChangeNotifier {
   int get remainingSeconds => _remainingSeconds;
   int get graceRemainingSeconds => _graceRemainingSeconds;
   DateTime? get expiresAt => _expiresAt;
+
+  /// Result of the most recent automatic escalation, so the Home shell can
+  /// display the Emergency screen without dispatching the alert a second time.
+  EmergencyDispatchResult? get lastEscalationResult => _lastEscalationResult;
 
   SupabaseClient? get _client {
     try {
@@ -60,7 +70,9 @@ class CheckInService extends ChangeNotifier {
       final raw = prefs.getString(_kActiveCheckInKey);
       if (raw != null && raw.isNotEmpty) {
         final map = jsonDecode(raw) as Map<String, dynamic>;
-        final expiresAt = DateTime.tryParse((map['expires_at'] ?? '').toString());
+        final expiresAt = DateTime.tryParse(
+          (map['expires_at'] ?? '').toString(),
+        );
         if (expiresAt != null) {
           final diff = expiresAt.difference(DateTime.now()).inSeconds;
           if (diff > -graceDurationSeconds) {
@@ -128,6 +140,8 @@ class CheckInService extends ChangeNotifier {
     _graceRemainingSeconds = graceDurationSeconds;
     _expiresAt = expiresAt;
     _phase = CheckInPhase.active;
+    _lastEscalationResult = null;
+    await _notifications.cancelAll();
 
     await _saveLocalState();
     await _historyService.recordLocal(
@@ -140,6 +154,9 @@ class CheckInService extends ChangeNotifier {
     );
 
     _startTicker();
+    unawaited(
+      _notifications.showOngoing(remainingSeconds: duration, isGrace: false),
+    );
     notifyListeners();
 
     return {
@@ -162,6 +179,9 @@ class CheckInService extends ChangeNotifier {
     _syncWithClock();
   }
 
+  /// Re-reads the wall clock immediately (e.g. when the app resumes).
+  void refreshFromClock() => _syncWithClock();
+
   /// Derives every countdown value from the absolute [expiresAt] timestamp.
   /// Sleep, background throttling, or frame drops can therefore never make the
   /// timer drift; on wake it simply re-reads the wall clock.
@@ -178,6 +198,9 @@ class CheckInService extends ChangeNotifier {
       final remainingMs = expires.difference(now).inMilliseconds;
       if (remainingMs <= 0) {
         _remainingSeconds = 0;
+        unawaited(
+          _notifications.showCriticalAlert(remainingSeconds: 0, force: true),
+        );
         notifyListeners();
         unawaited(escalateToEmergency());
         return;
@@ -187,8 +210,14 @@ class CheckInService extends ChangeNotifier {
       final changed = seconds != _remainingSeconds;
       _remainingSeconds = seconds;
 
-      if (seconds <= 30) {
+      // Ongoing lock-screen countdown, refreshed once per second.
+      unawaited(
+        _notifications.showOngoing(remainingSeconds: seconds, isGrace: false),
+      );
+
+      if (seconds <= 15) {
         unawaited(_engageLockScreen());
+        unawaited(_notifications.showCriticalAlert(remainingSeconds: seconds));
       }
       if (changed) notifyListeners();
       return;
@@ -201,18 +230,25 @@ class CheckInService extends ChangeNotifier {
       final graceMs = graceDeadline.difference(now).inMilliseconds;
       if (graceMs <= 0) {
         _graceRemainingSeconds = 0;
+        unawaited(
+          _notifications.showCriticalAlert(remainingSeconds: 0, force: true),
+        );
         notifyListeners();
         unawaited(escalateToEmergency());
         return;
       }
 
       final seconds = (graceMs / 1000).ceil();
+      unawaited(
+        _notifications.showOngoing(remainingSeconds: seconds, isGrace: true),
+      );
       if (seconds != _graceRemainingSeconds) {
         _graceRemainingSeconds = seconds;
         notifyListeners();
       }
       // A restored/visible grace period is always a lock-screen alert window.
       unawaited(_engageLockScreen());
+      unawaited(_notifications.showCriticalAlert(remainingSeconds: seconds));
     }
   }
 
@@ -256,6 +292,7 @@ class CheckInService extends ChangeNotifier {
 
     await _updateRemoteStatus('confirmed', timestampField: 'confirmed_at');
     await _clearLocalState();
+    await _notifications.cancelAll();
     await releaseWakeLock();
 
     _phase = CheckInPhase.idle;
@@ -279,6 +316,7 @@ class CheckInService extends ChangeNotifier {
     _ticker?.cancel();
     await _updateRemoteStatus('confirmed', timestampField: 'confirmed_at');
     await _clearLocalState();
+    await _notifications.cancelAll();
     await releaseWakeLock();
 
     _phase = CheckInPhase.idle;
@@ -291,10 +329,19 @@ class CheckInService extends ChangeNotifier {
   }
 
   /// Escalates an expired check-in directly into the Emergency SOS workflow.
+  ///
+  /// The silent background SMS and the direct emergency call are dispatched
+  /// here (not from the UI) so escalation still runs when the app was in the
+  /// background, launched from a notification action, or the screen is locked.
   Future<void> escalateToEmergency() async {
+    if (_phase == CheckInPhase.escalated) return;
     _ticker?.cancel();
     final noteCopy = _note;
     _phase = CheckInPhase.escalated;
+
+    // Keep the full-screen critical alert on the lock screen, but stop the
+    // per-second ongoing countdown.
+    await _notifications.cancelOngoing();
 
     // Wake the raised check-in alert over the lock screen so escalation runs
     // even when the phone was asleep and the user never touched it.
@@ -313,7 +360,33 @@ class CheckInService extends ChangeNotifier {
       status: 'escalated',
     );
 
+    _lastEscalationResult = await _dispatchSilentEmergency();
+
     onEscalationTriggered?.call();
+  }
+
+  /// Upgrade 2 escalation path: silent background SMS to the primary/demo
+  /// contact followed by a direct call, without requiring the user to unlock.
+  Future<EmergencyDispatchResult?> _dispatchSilentEmergency() async {
+    final emergencyService = EmergencyService();
+    EmergencyDispatchResult? result;
+    try {
+      result = await emergencyService.dispatchEmergencyAlert(
+        eventType: 'check_in',
+      );
+    } catch (e) {
+      debugPrint('CheckInService: silent escalation SMS failed: $e');
+    }
+    try {
+      final settings = await SettingsService().load();
+      final number = settings.emergencyNumber.trim();
+      if (number.isNotEmpty) {
+        await emergencyService.callPhoneNumber(number);
+      }
+    } catch (e) {
+      debugPrint('CheckInService: escalation call failed: $e');
+    }
+    return result;
   }
 
   void acknowledgeEscalation() {
@@ -324,6 +397,7 @@ class CheckInService extends ChangeNotifier {
       _remainingSeconds = 0;
       _graceRemainingSeconds = 0;
       _expiresAt = null;
+      unawaited(_notifications.cancelAll());
       unawaited(releaseWakeLock());
       notifyListeners();
     }
