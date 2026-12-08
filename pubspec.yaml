@@ -45,6 +45,7 @@ dependencies:
   flutter_tts: ^4.2.5
   speech_to_text: ^7.5.0
   permission_handler: ^13.1.1
+  flutter_phone_direct_caller: ^2.2.1
   sms_sender_background:
     path: packages/sms_sender_background
   wakelock_plus: ^1.8.0

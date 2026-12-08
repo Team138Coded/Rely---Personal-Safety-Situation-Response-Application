@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_phone_direct_caller/flutter_phone_direct_caller.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:relyapp/services/contacts_service.dart';
 import 'package:relyapp/services/history_service.dart';
 import 'package:relyapp/services/location_service.dart';
@@ -9,6 +12,7 @@ import 'package:relyapp/services/settings_service.dart';
 import 'package:relyapp/services/sms_sender_background.dart';
 import 'package:relyapp/utils/app_messenger.dart';
 import 'package:relyapp/utils/env_utils.dart';
+import 'package:relyapp/utils/platform_utils.dart' as platform;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -216,6 +220,12 @@ class EmergencyService {
     // alert can go out silently in the background.
     await SmsSenderBackground.instance.requestPermissions();
 
+    // On Android, place the emergency call immediately instead of waiting for
+    // the user to tap Call in the dialer.
+    if (_isAndroid) {
+      await callPhoneNumber(settings.emergencyNumber);
+    }
+
     return dispatchEmergencyAlert(
       eventType: eventType,
       emergencyNumber: settings.emergencyNumber,
@@ -323,13 +333,47 @@ class EmergencyService {
   }
 
   /// Launches the native phone dialer for emergency escalation (FR 6).
+  ///
+  /// On Android the call is placed immediately through
+  /// [FlutterPhoneDirectCaller] once `CALL_PHONE` is granted, so the user does
+  /// not have to tap Call. Web, other platforms, and denied permission fall
+  /// back to the `tel:` dialer.
   Future<bool> callPhoneNumber(String phoneNumber) async {
     final resolved = await resolveDialNumber(phoneNumber);
     if (resolved.isEmpty) return false;
+
+    if (_isAndroid) {
+      try {
+        if (await _ensurePhonePermission()) {
+          final dialed = await FlutterPhoneDirectCaller.callNumber(resolved);
+          if (dialed == true) return true;
+        }
+      } catch (e) {
+        debugPrint('EmergencyService: direct call failed: $e');
+      }
+    }
+
     final uri = Uri(scheme: 'tel', path: resolved);
     try {
       return await launchUrl(uri);
     } catch (_) {
+      return false;
+    }
+  }
+
+  static bool get _isAndroid => !kIsWeb && platform.isAndroid;
+
+  /// Ensures `CALL_PHONE` is granted so [FlutterPhoneDirectCaller] can place
+  /// the call without routing through the dialer app.
+  Future<bool> _ensurePhonePermission() async {
+    try {
+      var status = await Permission.phone.status;
+      if (!status.isGranted) {
+        status = await Permission.phone.request();
+      }
+      return status.isGranted;
+    } catch (e) {
+      debugPrint('EmergencyService: phone permission unavailable: $e');
       return false;
     }
   }
@@ -405,7 +449,10 @@ class EmergencyService {
       phoneNumber: cleaned,
       message: message,
     );
-    if (sent) return;
+    if (sent) {
+      showGlobalSnackBar('Emergency SMS sent to $cleaned');
+      return;
+    }
 
     await _openLocationSms(cleaned, location, prefix: prefix);
   }
