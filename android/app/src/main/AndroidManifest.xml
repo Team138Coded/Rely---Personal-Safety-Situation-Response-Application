@@ -71,6 +71,10 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="whatsapp"/>
+        </intent>
         <!-- flutter_tts needs to discover the device speech engine on Android 11+. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE"/>

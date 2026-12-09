@@ -27,6 +27,11 @@ class CallAudioService {
   static const double _ringtoneVolume = 0.7;
   static const double _ambientVolume = 0.34;
 
+  /// Bundled, persona-neutral greeting that plays instantly when the neural
+  /// opening line is not ready yet. It guarantees audible speech with zero
+  /// dead air even on a cold, offline device.
+  static const String _bundledOpeningAsset = 'audio/call_opening.wav';
+
   /// Opening line pre-fetched and pre-buffered the moment the phone starts
   /// ringing, so tapping Answer starts audible speech in well under 150 ms
   /// with zero dead air. The neural MP3 is held in memory; the on-device
@@ -86,15 +91,16 @@ class CallAudioService {
     String voiceGender,
     String callerName,
   ) async {
-    // Warm the enhanced device engine + pick its best voice now, so the
-    // offline fallback has no first-utterance cold start on Answer.
-    await _prepareTts();
     if (_disposed || lines.isEmpty) return;
 
     final opening = _speechText(lines.first);
     if (opening.isEmpty) return;
     _preBufferedAudioText = opening;
 
+    // Warm the enhanced device engine in parallel with the network synthesis
+    // instead of waiting for voice selection first. This starts fetching the
+    // greeting the instant the call begins ringing.
+    final prepare = _prepareTts();
     try {
       final audio = await NeuralTtsService.instance
           .synthesize(
@@ -110,6 +116,9 @@ class CallAudioService {
     } catch (e) {
       debugPrint('CallAudioService: opening pre-buffer skipped: $e');
     }
+    // The device voice is only needed as a fallback, so never block the
+    // pre-buffer result on it.
+    unawaited(prepare);
   }
 
   List<String> _lines = const [];
@@ -243,6 +252,18 @@ class CallAudioService {
     // matches; otherwise _prepareTts re-selects for the answered call. The
     // neural engine is retried on every new call in case the last was offline.
     _neuralEnabled = true;
+
+    // Fully silence the ringtone and hand back its transient audio focus
+    // before the voice stream starts. Otherwise Android can keep the call
+    // stream muted or route it to the wrong output after Answer.
+    await stopRinging();
+    if (_isAndroid || _isIOS) {
+      try {
+        await _ringtonePlayer.setAudioContext(_normalContext);
+      } catch (_) {
+        // The ringtone player may already be released.
+      }
+    }
 
     await _applyOutputRoute(speaker);
     await _prepareTts();
@@ -395,6 +416,9 @@ class CallAudioService {
     }
     try {
       await _neuralPlayer.setAudioContext(context);
+      // Keep the voice stream at full scale so speaker/earpiece switching
+      // never leaves Android attenuating the caller.
+      await _neuralPlayer.setVolume(1.0);
     } catch (_) {
       // The neural player may not have started yet.
     }
@@ -780,7 +804,11 @@ class CallAudioService {
       if (await _playNeuralAudio(audio)) return true;
     }
 
-    // Instant pre-warmed opening line fallback (offline / slow network).
+    // Instant bundled opening-line fallback: local asset playback starts in
+    // a few milliseconds, before the device voice has to spin up.
+    if (await _playBundledOpening()) return true;
+
+    // Pre-warmed device voice fallback (offline / slow network).
     try {
       await _tts
           .speak(opening, focus: true)
@@ -788,6 +816,45 @@ class CallAudioService {
       return true;
     } catch (e) {
       debugPrint('CallAudioService: pre-warmed opening failed: $e');
+      return false;
+    }
+  }
+
+  /// Plays the tiny bundled greeting with the already-configured voice
+  /// context. Used as a zero-latency opening fallback while ringing.
+  Future<bool> _playBundledOpening() async {
+    try {
+      await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
+      await _neuralPlayer.setVolume(1.0);
+      final done = Completer<void>();
+      StreamSubscription<void>? completeSub;
+      StreamSubscription<PlayerState>? stateSub;
+      try {
+        completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
+          if (!done.isCompleted) done.complete();
+        });
+        stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
+          if (state == PlayerState.stopped && !done.isCompleted) {
+            done.complete();
+          }
+        });
+        await _neuralPlayer.play(
+          AssetSource(_bundledOpeningAsset),
+          volume: 1.0,
+        );
+        await done.future.timeout(const Duration(seconds: 6));
+        return true;
+      } finally {
+        await completeSub?.cancel();
+        await stateSub?.cancel();
+      }
+    } catch (e) {
+      debugPrint('CallAudioService: bundled opening unavailable: $e');
+      try {
+        await _neuralPlayer.stop();
+      } catch (_) {
+        // Player may already be stopped.
+      }
       return false;
     }
   }
@@ -863,6 +930,7 @@ class CallAudioService {
 
     try {
       await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
+      await _neuralPlayer.setVolume(1.0);
     } catch (_) {
       // Some platforms only apply the global audio context.
     }
@@ -930,7 +998,12 @@ class CallAudioService {
       audioMode: AndroidAudioMode.inCommunication,
       stayAwake: true,
       contentType: AndroidContentType.speech,
-      usageType: AndroidUsageType.voiceCommunication,
+      // Media usage on speakerphone keeps the loudspeaker stream from being
+      // attenuated/muted by the telephony focus rules; earpiece uses the
+      // voice-communication route so it sounds like a real call.
+      usageType: speaker
+          ? AndroidUsageType.media
+          : AndroidUsageType.voiceCommunication,
       audioFocus: AndroidAudioFocus.gainTransient,
     ),
     iOS: AudioContextIOS(

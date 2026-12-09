@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:relyapp/services/call_audio_service.dart';
 import 'package:relyapp/services/call_kit_service.dart';
 import 'package:relyapp/services/response_service.dart';
@@ -75,6 +76,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   final ScrollController _smsScrollController = ScrollController();
   final List<_SmsEntry> _smsMessages = [];
   bool _smsTyping = false;
+  bool _smsSpeechInitialized = false;
+  bool _smsSpeechAvailable = false;
+  bool _smsListening = false;
+  Timer? _smsListenTimeout;
 
   @override
   void initState() {
@@ -100,12 +105,13 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   void dispose() {
     _callTimer?.cancel();
     _listenTimeout?.cancel();
+    _smsListenTimeout?.cancel();
     _callKitEvents?.cancel();
     _pulseController.dispose();
     _smsController.dispose();
     _smsScrollController.dispose();
 
-    if (_isListening) {
+    if (_isListening || _smsListening) {
       unawaited(_speech.stop());
     }
 
@@ -1785,54 +1791,256 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
         color: Color(0xFF161616),
         border: Border(top: BorderSide(color: Colors.white10)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _smsController,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => unawaited(_sendSmsMessage()),
-              minLines: 1,
-              maxLines: 4,
-              style: GoogleFonts.montserrat(color: Colors.white, fontSize: 14),
-              cursorColor: const Color(0xFFFF1E00),
-              decoration: InputDecoration(
-                hintText: 'Text message',
-                hintStyle: GoogleFonts.montserrat(color: Colors.white38),
-                filled: true,
-                fillColor: const Color(0xFF222222),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
+          if (_smsListening)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFF1E00),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Listening… speak now',
+                      style: GoogleFonts.montserrat(
+                        color: const Color(0xFFFF5940),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => unawaited(_stopSmsListening()),
+                    child: Text(
+                      'STOP',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white60,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          IconButton.filled(
-            onPressed: _smsTyping ? null : () => unawaited(_sendSmsMessage()),
-            style: IconButton.styleFrom(
-              backgroundColor: const Color(0xFFFF1E00),
-              disabledBackgroundColor: const Color(0xFF3A3A3A),
-              foregroundColor: Colors.white,
-              minimumSize: const Size(48, 48),
-            ),
-            icon: const Icon(Icons.send_rounded, size: 20),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _smsController,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => unawaited(_sendSmsMessage()),
+                  minLines: 1,
+                  maxLines: 4,
+                  style: GoogleFonts.montserrat(
+                    color: Colors.white,
+                    fontSize: 14,
+                  ),
+                  cursorColor: const Color(0xFFFF1E00),
+                  decoration: InputDecoration(
+                    hintText: _smsListening
+                        ? 'Listening…'
+                        : 'Text message',
+                    hintStyle: GoogleFonts.montserrat(color: Colors.white38),
+                    filled: true,
+                    fillColor: const Color(0xFF222222),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                onPressed: _smsTyping
+                    ? null
+                    : () => unawaited(_toggleSmsMic()),
+                tooltip: _smsListening ? 'Stop listening' : 'Speak message',
+                style: IconButton.styleFrom(
+                  backgroundColor: _smsListening
+                      ? const Color(0xFFFF1E00)
+                      : const Color(0xFF222222),
+                  disabledBackgroundColor: const Color(0xFF3A3A3A),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: Icon(
+                  _smsListening ? Icons.mic : Icons.mic_none,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filled(
+                onPressed: _smsTyping
+                    ? null
+                    : () => unawaited(_sendSmsMessage()),
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF1E00),
+                  disabledBackgroundColor: const Color(0xFF3A3A3A),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.send_rounded, size: 20),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
+  String get _smsSpeechLocale =>
+      widget.response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
+
+  /// Requests microphone access and initializes the recognizer for the SMS
+  /// composer. Returns whether speech recognition can be used.
+  Future<bool> _ensureSmsSpeech() async {
+    try {
+      var status = await Permission.microphone.status;
+      if (!status.isGranted) {
+        status = await Permission.microphone.request();
+      }
+      if (!status.isGranted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Microphone permission is required to dictate a message.',
+              ),
+            ),
+          );
+        }
+        return false;
+      }
+    } catch (e) {
+      debugPrint('SMS microphone permission unavailable: $e');
+    }
+
+    if (_smsSpeechInitialized) return _smsSpeechAvailable;
+
+    try {
+      _smsSpeechAvailable = await _speech.initialize(
+        onStatus: _handleSmsSpeechStatus,
+        onError: (error) {
+          debugPrint('SMS speech error: ${error.errorMsg}');
+          unawaited(_stopSmsListening());
+        },
+      );
+    } catch (e) {
+      debugPrint('SMS speech unavailable: $e');
+      _smsSpeechAvailable = false;
+    }
+    _smsSpeechInitialized = true;
+
+    if (!mounted) return _smsSpeechAvailable;
+    setState(() {});
+    if (!_smsSpeechAvailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Speech recognition is unavailable here. Type your message instead.',
+          ),
+        ),
+      );
+    }
+    return _smsSpeechAvailable;
+  }
+
+  Future<void> _toggleSmsMic() async {
+    if (_smsListening) {
+      await _stopSmsListening();
+      return;
+    }
+    if (_smsTyping) return;
+
+    final available = await _ensureSmsSpeech();
+    if (!available || !mounted) return;
+
+    setState(() => _smsListening = true);
+
+    try {
+      await _speech.listen(
+        onResult: _handleSmsSpeechResult,
+        listenOptions: SpeechListenOptions(
+          localeId: _smsSpeechLocale,
+          listenFor: const Duration(seconds: 20),
+          pauseFor: const Duration(seconds: 3),
+          partialResults: true,
+          cancelOnError: true,
+          listenMode: ListenMode.dictation,
+        ),
+      );
+    } catch (e) {
+      debugPrint('SMS speech listen failed: $e');
+      await _stopSmsListening();
+      return;
+    }
+
+    _smsListenTimeout?.cancel();
+    _smsListenTimeout = Timer(const Duration(seconds: 25), () {
+      if (mounted && _smsListening) unawaited(_stopSmsListening());
+    });
+  }
+
+  void _handleSmsSpeechStatus(String status) {
+    if (!mounted) return;
+    if (status == 'done' || status == 'notListening') {
+      if (_smsListening) setState(() => _smsListening = false);
+    }
+  }
+
+  void _handleSmsSpeechResult(SpeechRecognitionResult result) {
+    if (!mounted) return;
+    final text = result.recognizedWords.trim();
+    if (text.isEmpty) return;
+
+    // Live-populate the composer so partial recognition is visible as the
+    // user speaks; the final result stays editable before sending.
+    _smsController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+
+    if (result.finalResult) {
+      unawaited(_stopSmsListening());
+    }
+  }
+
+  Future<void> _stopSmsListening() async {
+    _smsListenTimeout?.cancel();
+    try {
+      await _speech.stop();
+    } catch (_) {
+      // Ignore recognizer shutdown races.
+    }
+    if (!mounted) return;
+    if (_smsListening) setState(() => _smsListening = false);
+  }
+
   Future<void> _sendSmsMessage() async {
     final text = _smsController.text.trim();
     if (text.isEmpty || _smsTyping) return;
+
+    if (_smsListening) {
+      await _stopSmsListening();
+    }
 
     _smsController.clear();
     setState(() {

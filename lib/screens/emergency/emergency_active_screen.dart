@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/emergency_service.dart';
+import 'package:relyapp/utils/whatsapp_utils.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Active Emergency Mode screen shown after SOS dispatch or check-in escalation.
@@ -19,6 +20,31 @@ class EmergencyActiveScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final emergencyService = EmergencyService();
     final loc = result.location;
+
+    final alertMessage =
+        'RELY EMERGENCY ALERT: I need help.\n'
+        'My current location: ${loc.googleMapsUrl}\n'
+        '(${loc.formattedCoords})';
+
+    String primaryShareTarget() {
+      if (result.smsTarget.isNotEmpty) return result.smsTarget;
+      if (result.contacts.isNotEmpty) {
+        return (result.contacts.first['phone_number'] ?? '').toString();
+      }
+      return result.emergencyNumber;
+    }
+
+    Future<void> shareOnWhatsApp(String phone) async {
+      final launched = await launchWhatsAppChat(
+        rawNumber: phone,
+        message: alertMessage,
+      );
+      if (!launched && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to open WhatsApp for $phone')),
+        );
+      }
+    }
 
     return Scaffold(
       backgroundColor: const Color(0xFF0A0A0A),
@@ -151,6 +177,15 @@ class EmergencyActiveScreen extends StatelessWidget {
                         side: const BorderSide(color: Colors.white24),
                       ),
                     ),
+                    OutlinedButton.icon(
+                      onPressed: () => shareOnWhatsApp(primaryShareTarget()),
+                      icon: const Icon(Icons.chat, size: 16),
+                      label: const Text('Share on WhatsApp'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.greenAccent,
+                        side: const BorderSide(color: Colors.greenAccent),
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -253,6 +288,14 @@ class EmergencyActiveScreen extends StatelessWidget {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      IconButton(
+                        tooltip: 'Share on WhatsApp',
+                        icon: const Icon(
+                          Icons.chat,
+                          color: Colors.greenAccent,
+                        ),
+                        onPressed: () => shareOnWhatsApp(phone),
+                      ),
                       IconButton(
                         tooltip: 'Send SMS Fallback',
                         icon: const Icon(Icons.sms, color: Colors.white70),

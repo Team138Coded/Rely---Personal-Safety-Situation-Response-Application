@@ -92,299 +92,328 @@ class _SafePointsTabState extends State<SafePointsTab> {
   Widget build(BuildContext context) {
     final visiblePoints = _filteredPoints;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
-          child: Row(
+    // One shared scroll view keeps the header, radius controls, map, and the
+    // full checkpoint list moving together, so no card is clipped behind the
+    // bottom navigation bar.
+    return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+                child: Row(
                   children: [
-                    Text(
-                      'Nearby Safe Points',
-                      style: GoogleFonts.montserrat(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      _location == null
-                          ? 'Locating...'
-                          : '${_location!.statusLabel} • ${_isOfflineFallback ? 'Curated Fallback' : 'OpenStreetMap Live'} • ${_radiusKm.round()} km',
-                      style: GoogleFonts.montserrat(
-                        color: Colors.white60,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Refresh Safe Points',
-                onPressed: () => _loadSafePoints(),
-                icon: const Icon(Icons.refresh, color: Color(0xFFFF1E00)),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _FilterChipButton(
-                label: 'All',
-                selected: _filter == null,
-                onTap: () => setState(() => _filter = null),
-              ),
-              _FilterChipButton(
-                label: 'Police',
-                selected: _filter == SafePointType.police,
-                onTap: () => setState(() => _filter = SafePointType.police),
-              ),
-              _FilterChipButton(
-                label: 'Hospitals',
-                selected: _filter == SafePointType.hospital,
-                onTap: () => setState(() => _filter = SafePointType.hospital),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF161616),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-            ),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.radar, color: Color(0xFFFF1E00), size: 18),
-                    const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        'Custom Search Radius',
-                        style: GoogleFonts.montserrat(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFF1E00),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '${_radiusKm.round()} km',
-                        style: GoogleFonts.montserrat(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: const Color(0xFFFF1E00),
-                    inactiveTrackColor: Colors.white12,
-                    thumbColor: Colors.white,
-                    overlayColor: const Color(0xFFFF1E00)
-                        .withValues(alpha: 0.18),
-                    valueIndicatorColor: const Color(0xFFFF1E00),
-                    valueIndicatorTextStyle: GoogleFonts.montserrat(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  child: Slider(
-                    value: _radiusKm,
-                    min: 5.0,
-                    max: 100.0,
-                    divisions: 95,
-                    label: '${_radiusKm.round()} km',
-                    onChanged: _setRadius,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: ['5 km', '100 km']
-                        .map(
-                          (t) => Text(
-                            t,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Nearby Safe Points',
                             style: GoogleFonts.montserrat(
-                              color: Colors.white38,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w500,
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                        )
-                        .toList(),
-                  ),
+                          Text(
+                            _location == null
+                                ? 'Locating...'
+                                : '${_location!.statusLabel} • ${_isOfflineFallback ? 'Curated Fallback' : 'OpenStreetMap Live'} • ${_radiusKm.round()} km',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white60,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Refresh Safe Points',
+                      onPressed: () => _loadSafePoints(),
+                      icon: const Icon(
+                        Icons.refresh,
+                        color: Color(0xFFFF1E00),
+                      ),
+                    ),
+                  ],
                 ),
-                Wrap(
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
-                  children: _radiusPresets.map((km) {
-                    final selected = _radiusKm.round() == km;
-                    return _FilterChipButton(
-                      label: '$km km',
-                      selected: selected,
-                      onTap: () => _setRadius(km.toDouble()),
-                    );
-                  }).toList(),
+                  children: [
+                    _FilterChipButton(
+                      label: 'All',
+                      selected: _filter == null,
+                      onTap: () => setState(() => _filter = null),
+                    ),
+                    _FilterChipButton(
+                      label: 'Police',
+                      selected: _filter == SafePointType.police,
+                      onTap: () =>
+                          setState(() => _filter = SafePointType.police),
+                    ),
+                    _FilterChipButton(
+                      label: 'Hospitals',
+                      selected: _filter == SafePointType.hospital,
+                      onTap: () =>
+                          setState(() => _filter = SafePointType.hospital),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 4),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (!_loading && _location != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _SafePointRadarMap(
-              origin: _location!,
-              points: visiblePoints,
-              selectedId: _selectedPointId,
-              onSelectPoint: (id) => setState(() => _selectedPointId = id),
-              radiusKm: _radiusKm,
-            ),
-          ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: _loading
-              ? const Center(
-                  child: CircularProgressIndicator(color: Color(0xFFFF1E00)),
-                )
-              : visiblePoints.isEmpty
-              ? Center(
-                  child: Text(
-                    'No matching safe points within ${_radiusKm.round()} km. Increase the radius or adjust filters.',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.montserrat(color: Colors.white70),
+              ),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF161616),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
                   ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                  itemCount: visiblePoints.length,
-                  itemBuilder: (context, index) {
-                    final p = visiblePoints[index];
-                    final isSelected = p.id == _selectedPointId;
-                    final isPolice = p.type == SafePointType.police;
-                    return Card(
-                      color: const Color(0xFF161616),
-                      elevation: 0,
-                      margin: const EdgeInsets.only(bottom: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                        side: BorderSide(
-                          color: isSelected
-                              ? const Color(0xFFFF1E00)
-                              : Colors.white.withValues(alpha: 0.08),
-                        ),
-                      ),
-                      child: ListTile(
-                        onTap: () => setState(() => _selectedPointId = p.id),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        leading: CircleAvatar(
-                          backgroundColor: isPolice
-                              ? Colors.blueAccent.withValues(alpha: 0.2)
-                              : const Color(0xFFFF1E00).withValues(alpha: 0.2),
-                          child: Icon(
-                            isPolice
-                                ? Icons.local_police
-                                : Icons.local_hospital,
-                            color: isPolice
-                                ? Colors.lightBlueAccent
-                                : const Color(0xFFFF5940),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.radar,
+                            color: Color(0xFFFF1E00),
+                            size: 18,
                           ),
-                        ),
-                        title: Text(
-                          p.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.montserrat(
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Custom Search Radius',
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFF1E00),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${_radiusKm.round()} km',
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          activeTrackColor: const Color(0xFFFF1E00),
+                          inactiveTrackColor: Colors.white12,
+                          thumbColor: Colors.white,
+                          overlayColor: const Color(0xFFFF1E00)
+                              .withValues(alpha: 0.18),
+                          valueIndicatorColor: const Color(0xFFFF1E00),
+                          valueIndicatorTextStyle: GoogleFonts.montserrat(
                             color: Colors.white,
-                            fontSize: 14,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        subtitle: Text(
-                          '${p.formattedDistance} • ${p.address}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.montserrat(
-                            color: Colors.white60,
-                            fontSize: 12,
-                          ),
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (p.phone != null && p.phone!.isNotEmpty)
-                              IconButton(
-                                tooltip: 'Call',
-                                visualDensity: VisualDensity.compact,
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 34,
-                                  height: 34,
-                                ),
-                                padding: EdgeInsets.zero,
-                                icon: const Icon(
-                                  Icons.call,
-                                  color: Colors.greenAccent,
-                                  size: 18,
-                                ),
-                                onPressed: () =>
-                                    _emergencyService.callPhoneNumber(p.phone!),
-                              ),
-                            IconButton(
-                              tooltip: 'Open in OpenStreetMap',
-                              visualDensity: VisualDensity.compact,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 34,
-                                height: 34,
-                              ),
-                              padding: EdgeInsets.zero,
-                              icon: const Icon(
-                                Icons.directions,
-                                color: Color(0xFFFF1E00),
-                                size: 18,
-                              ),
-                              onPressed: () => launchUrl(
-                                Uri.parse(p.openStreetMapUrl),
-                                mode: LaunchMode.externalApplication,
-                              ),
-                            ),
-                          ],
+                        child: Slider(
+                          value: _radiusKm,
+                          min: 5.0,
+                          max: 100.0,
+                          divisions: 95,
+                          label: '${_radiusKm.round()} km',
+                          onChanged: _setRadius,
                         ),
                       ),
-                    );
-                  },
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: ['5 km', '100 km']
+                              .map(
+                                (t) => Text(
+                                  t,
+                                  style: GoogleFonts.montserrat(
+                                    color: Colors.white38,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _radiusPresets.map((km) {
+                          final selected = _radiusKm.round() == km;
+                          return _FilterChipButton(
+                            label: '$km km',
+                            selected: selected,
+                            onTap: () => _setRadius(km.toDouble()),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 4),
+                    ],
+                  ),
                 ),
+              ),
+              const SizedBox(height: 10),
+              if (!_loading && _location != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _SafePointRadarMap(
+                    origin: _location!,
+                    points: visiblePoints,
+                    selectedId: _selectedPointId,
+                    onSelectPoint: (id) =>
+                        setState(() => _selectedPointId = id),
+                    radiusKm: _radiusKm,
+                  ),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
+        if (_loading)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(
+                child: CircularProgressIndicator(color: Color(0xFFFF1E00)),
+              ),
+            ),
+          )
+        else if (visiblePoints.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 40, 24, 100),
+              child: Text(
+                'No matching safe points within ${_radiusKm.round()} km. Increase the radius or adjust filters.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.montserrat(color: Colors.white70),
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
+            sliver: SliverList.builder(
+              itemCount: visiblePoints.length,
+              itemBuilder: (context, index) {
+                final p = visiblePoints[index];
+                final isSelected = p.id == _selectedPointId;
+                final isPolice = p.type == SafePointType.police;
+                return Card(
+                  color: const Color(0xFF161616),
+                  elevation: 0,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFFFF1E00)
+                          : Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                  child: ListTile(
+                    onTap: () => setState(() => _selectedPointId = p.id),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    leading: CircleAvatar(
+                      backgroundColor: isPolice
+                          ? Colors.blueAccent.withValues(alpha: 0.2)
+                          : const Color(0xFFFF1E00).withValues(alpha: 0.2),
+                      child: Icon(
+                        isPolice ? Icons.local_police : Icons.local_hospital,
+                        color: isPolice
+                            ? Colors.lightBlueAccent
+                            : const Color(0xFFFF5940),
+                      ),
+                    ),
+                    title: Text(
+                      p.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '${p.formattedDistance} • ${p.address}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white60,
+                        fontSize: 12,
+                      ),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (p.phone != null && p.phone!.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Call',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 34,
+                              height: 34,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              Icons.call,
+                              color: Colors.greenAccent,
+                              size: 18,
+                            ),
+                            onPressed: () =>
+                                _emergencyService.callPhoneNumber(p.phone!),
+                          ),
+                        IconButton(
+                          tooltip: 'Open in OpenStreetMap',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 34,
+                            height: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(
+                            Icons.directions,
+                            color: Color(0xFFFF1E00),
+                            size: 18,
+                          ),
+                          onPressed: () => launchUrl(
+                            Uri.parse(p.openStreetMapUrl),
+                            mode: LaunchMode.externalApplication,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
       ],
     );
   }
@@ -446,7 +475,7 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
   final MapController _mapController = MapController();
   bool _mapReady = false;
 
-  static const String _userAgentPackageName = 'com.example.relyapp';
+  static const String _userAgentPackageName = 'com.rely.app';
 
   LatLng get _center => LatLng(widget.origin.latitude, widget.origin.longitude);
 
@@ -493,7 +522,7 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 210,
+      height: 240,
       width: double.infinity,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -515,19 +544,21 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
               maxZoom: 18,
               backgroundColor: const Color(0xFF121214),
               interactionOptions: const InteractionOptions(
-                flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                flags: InteractiveFlag.all,
               ),
               onMapReady: () {
                 _mapReady = true;
               },
             ),
             children: [
-              // CARTO dark basemap: high contrast over OpenStreetMap data.
+              // Standard OpenStreetMap tiles (no API key / watermark), wrapped
+              // in flutter_map's inversion filter to keep the OLED-dark look.
               TileLayer(
-                urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
-                subdomains: const ['a', 'b', 'c'],
+                urlTemplate:
+                    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: _userAgentPackageName,
                 maxNativeZoom: 19,
+                tileBuilder: darkModeTileBuilder,
               ),
               CircleLayer(
                 circles: [
@@ -626,7 +657,7 @@ class _SafePointRadarMapState extends State<_SafePointRadarMap> {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                '© OpenStreetMap • CARTO',
+                '© OpenStreetMap contributors',
                 style: GoogleFonts.montserrat(
                   color: Colors.white54,
                   fontSize: 8.5,
