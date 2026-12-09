@@ -17,11 +17,15 @@ class CustomSituationScreen extends StatefulWidget {
     required this.format,
     required this.language,
     required this.voiceGender,
+    this.persona = '',
+    this.delay = Duration.zero,
   });
 
   final UncertaintyFormat format;
   final CallScriptLanguage language;
   final String voiceGender;
+  final String persona;
+  final Duration delay;
 
   @override
   State<CustomSituationScreen> createState() => _CustomSituationScreenState();
@@ -71,11 +75,13 @@ class _CustomSituationScreenState extends State<CustomSituationScreen> {
         format: widget.format,
         language: widget.language,
         voiceGender: widget.voiceGender,
+        persona: widget.persona,
       );
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => FakeResponseScreen(response: response),
+          builder: (_) =>
+              FakeResponseScreen(response: response, delay: widget.delay),
         ),
       );
     } catch (e) {

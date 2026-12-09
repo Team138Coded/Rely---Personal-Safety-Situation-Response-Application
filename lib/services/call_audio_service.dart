@@ -6,6 +6,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:relyapp/services/audio_routing_service.dart';
 import 'package:relyapp/services/neural_tts_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/services/system_sound_service.dart';
 import 'package:relyapp/utils/platform_utils.dart' as platform;
 
 /// Owns the fake-call audio experience:
@@ -23,6 +24,7 @@ class CallAudioService {
   final AudioPlayer _ambientPlayer = AudioPlayer(playerId: 'rely-call-ambient');
   final AudioPlayer _neuralPlayer = AudioPlayer(playerId: 'rely-neural-voice');
   final FlutterTts _tts = FlutterTts();
+  bool _nativeRingtoneActive = false;
 
   static const double _ringtoneVolume = 0.7;
   static const double _ambientVolume = 0.34;
@@ -229,6 +231,13 @@ class CallAudioService {
   /// Plays the bundled synthetic ringtone on the in-app fallback dialer.
   Future<void> startRinging() async {
     if (_disposed) return;
+
+    // Prefer the phone's own incoming-call ringtone so the fake call sounds
+    // exactly like a real carrier call. Fall back to the bundled asset only if
+    // the platform/device has no default ringtone.
+    _nativeRingtoneActive = await SystemSoundService.instance.playRingtone();
+    if (_nativeRingtoneActive) return;
+
     try {
       await _ringtonePlayer.stop();
       await _ringtonePlayer.setReleaseMode(ReleaseMode.loop);
@@ -245,6 +254,10 @@ class CallAudioService {
   }
 
   Future<void> stopRinging() async {
+    if (_nativeRingtoneActive) {
+      _nativeRingtoneActive = false;
+      await SystemSoundService.instance.stop();
+    }
     try {
       await _ringtonePlayer.stop();
     } catch (_) {

@@ -11,15 +11,24 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:relyapp/services/call_audio_service.dart';
 import 'package:relyapp/services/call_kit_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/services/system_sound_service.dart';
+import 'package:relyapp/utils/fake_event_delay.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 /// Displays an Uncertainty Mode generated response in a realistic format:
 /// Incoming Call (native dialer + in-call audio), Message, or Reminder.
 class FakeResponseScreen extends StatefulWidget {
-  const FakeResponseScreen({super.key, required this.response});
+  const FakeResponseScreen({
+    super.key,
+    required this.response,
+    this.delay = Duration.zero,
+  });
 
   final UncertaintyResponse response;
+
+  /// Countdown before the fake event appears. Zero shows it immediately.
+  final Duration delay;
 
   @override
   State<FakeResponseScreen> createState() => _FakeResponseScreenState();
@@ -81,6 +90,15 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   bool _smsSpeechAvailable = false;
   bool _smsListening = false;
   Timer? _smsListenTimeout;
+  Timer? _delayTimer;
+  bool _eventActivated = false;
+  Duration _delayRemaining = Duration.zero;
+  Timer? _bannerTimer;
+  bool _showTopBanner = false;
+  String _bannerText = '';
+  Timer? _reminderSnoozeTimer;
+  bool _reminderSnoozed = false;
+  DateTime _reminderTime = DateTime.now();
 
   @override
   void initState() {
@@ -90,16 +108,124 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       duration: const Duration(milliseconds: 1600),
     );
 
+    if (widget.delay > Duration.zero) {
+      _delayRemaining = widget.delay;
+      _scheduleEvent();
+    } else {
+      _activateEvent();
+    }
+  }
+
+  /// Starts the countdown selected on the Uncertainty screen so the user can
+  /// lock or pocket the phone before the fake event appears.
+  void _scheduleEvent() {
+    final target = DateTime.now().add(widget.delay);
+    _delayTimer?.cancel();
+    _delayTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final remaining = target.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        timer.cancel();
+        _activateEvent();
+        return;
+      }
+      setState(() => _delayRemaining = remaining);
+    });
+  }
+
+  void _activateEvent() {
+    if (_eventActivated) return;
+    _eventActivated = true;
+
     if (widget.response.format == UncertaintyFormat.call) {
       _pulseController.repeat(reverse: true);
+      // Seed the live conversation with the caller's opening script so the
+      // first Gemini reply already knows what was said before the user spoke.
+      _conversation.addAll(
+        widget.response.scriptLines
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty)
+            .map((line) => {'role': 'caller', 'text': line}),
+      );
       unawaited(_startIncomingCall());
     } else if (widget.response.format == UncertaintyFormat.message) {
-      _smsMessages.addAll(
-        widget.response.scriptLines.map(
-          (line) => _SmsEntry(text: line, outgoing: false),
-        ),
-      );
+      if (_smsMessages.isEmpty) {
+        _smsMessages.addAll(
+          widget.response.scriptLines.map(
+            (line) => _SmsEntry(text: line, outgoing: false),
+          ),
+        );
+      }
+      final arrival = _smsMessages.isEmpty
+          ? widget.response.headline
+          : _smsMessages.last.text;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _announceIncomingSms(arrival);
+      });
+    } else {
+      _reminderTime = DateTime.now();
+      unawaited(_startReminderAlert());
     }
+    if (mounted) setState(() {});
+  }
+
+  /// Plays the device's real SMS notification tone and drops a realistic
+  /// heads-up banner from the top of the screen.
+  void _announceIncomingSms(String text) {
+    if (!mounted || _isLeaving) return;
+    _bannerTimer?.cancel();
+    setState(() {
+      _bannerText = text;
+      _showTopBanner = true;
+    });
+    unawaited(SystemSoundService.instance.playNotification());
+    _bannerTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _showTopBanner = false);
+    });
+  }
+
+  Future<void> _startReminderAlert() async {
+    if (!mounted) return;
+    setState(() {
+      _reminderSnoozed = false;
+      _reminderTime = DateTime.now();
+    });
+    final playingAlarm = await SystemSoundService.instance.playAlarm();
+    if (!playingAlarm) {
+      // Devices without a configured alarm tone still get the real system
+      // notification channel rather than silence.
+      await SystemSoundService.instance.playNotification();
+    }
+  }
+
+  Future<void> _stopReminderAlert() async {
+    _reminderSnoozeTimer?.cancel();
+    _reminderSnoozeTimer = null;
+    await SystemSoundService.instance.stop();
+  }
+
+  void _snoozeReminder() {
+    unawaited(_stopReminderAlert());
+    setState(() => _reminderSnoozed = true);
+    _reminderSnoozeTimer = Timer(const Duration(minutes: 5), () {
+      if (mounted) unawaited(_startReminderAlert());
+    });
+  }
+
+  void _dismissReminder() {
+    unawaited(_stopReminderAlert());
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  void _cancelScheduledEvent() {
+    _delayTimer?.cancel();
+    _delayTimer = null;
+    if (!mounted) return;
+    Navigator.of(context).pop();
   }
 
   @override
@@ -107,10 +233,18 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     _callTimer?.cancel();
     _listenTimeout?.cancel();
     _smsListenTimeout?.cancel();
+    _delayTimer?.cancel();
+    _bannerTimer?.cancel();
+    _reminderSnoozeTimer?.cancel();
     _callKitEvents?.cancel();
     _pulseController.dispose();
     _smsController.dispose();
     _smsScrollController.dispose();
+
+    if (widget.response.format == UncertaintyFormat.reminder ||
+        widget.response.format == UncertaintyFormat.call) {
+      unawaited(SystemSoundService.instance.stop());
+    }
 
     if (_isListening || _smsListening) {
       unawaited(_speech.stop());
@@ -271,6 +405,21 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   Future<void> _initSpeech() async {
     if (_speechInitialized) return;
+    try {
+      var status = await Permission.microphone.status;
+      if (!status.isGranted) {
+        status = await Permission.microphone.request();
+      }
+      if (!status.isGranted) {
+        _speechAvailable = false;
+        _speechInitialized = true;
+        if (mounted) setState(() {});
+        _handleSpeechFailure();
+        return;
+      }
+    } catch (e) {
+      debugPrint('Two-way call microphone permission unavailable: $e');
+    }
     try {
       _speechAvailable = await _speech.initialize(
         onStatus: _handleSpeechStatus,
@@ -698,11 +847,108 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (!_eventActivated) return _buildDelayWaitUI(context);
     return switch (widget.response.format) {
       UncertaintyFormat.call => _buildCallUI(context),
       UncertaintyFormat.message => _buildMessageUI(context),
       UncertaintyFormat.reminder => _buildReminderUI(context),
     };
+  }
+
+  Widget _buildDelayWaitUI(BuildContext context) {
+    final r = widget.response;
+    final title = switch (r.format) {
+      UncertaintyFormat.call => 'Incoming call scheduled',
+      UncertaintyFormat.message => 'Message scheduled',
+      UncertaintyFormat.reminder => 'Reminder scheduled',
+    };
+    return Scaffold(
+      backgroundColor: _callBackground,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Spacer(),
+              Container(
+                width: 92,
+                height: 92,
+                decoration: BoxDecoration(
+                  color: _callSurface,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: Icon(
+                  r.format == UncertaintyFormat.call
+                      ? Icons.call
+                      : r.format == UncertaintyFormat.message
+                      ? Icons.sms
+                      : Icons.alarm,
+                  color: _activePeach,
+                  size: 40,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.roboto(
+                  color: _textPrimary,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Triggers automatically in',
+                style: GoogleFonts.roboto(color: _textSecondary, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                FakeEventDelay.countdown(_delayRemaining),
+                style: GoogleFonts.roboto(
+                  color: _activePeach,
+                  fontSize: 44,
+                  fontWeight: FontWeight.w300,
+                  letterSpacing: 1.5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Lock or pocket your phone now. '
+                '${r.callerOrSender} will appear naturally when the timer ends.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.roboto(
+                  color: _textSecondary,
+                  fontSize: 12.5,
+                  height: 1.5,
+                ),
+              ),
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: OutlinedButton(
+                  onPressed: _cancelScheduledEvent,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _textPrimary,
+                    side: const BorderSide(color: Colors.white24),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(
+                    'Cancel scheduled ${r.format.name}',
+                    style: GoogleFonts.roboto(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildCallUI(BuildContext context) {
@@ -1692,42 +1938,135 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
           ),
         ],
       ),
-      body: SafeArea(
-        top: false,
-        child: Column(
-          children: [
-            Expanded(
-              child: ListView.builder(
-                controller: _smsScrollController,
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                itemCount: 1 + _smsMessages.length + (_smsTyping ? 1 : 0),
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Center(
-                        child: Text(
-                          'TODAY • NOW',
-                          style: GoogleFonts.montserrat(
-                            color: Colors.white38,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+      body: Stack(
+        children: [
+          SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Expanded(
+                  child: ListView.builder(
+                    controller: _smsScrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    itemCount: 1 + _smsMessages.length + (_smsTyping ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Center(
+                            child: Text(
+                              'TODAY • NOW',
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white38,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
+                        );
+                      }
+
+                      final messageIndex = index - 1;
+                      if (messageIndex < _smsMessages.length) {
+                        return _buildSmsBubble(_smsMessages[messageIndex]);
+                      }
+                      return _buildTypingBubble();
+                    },
+                  ),
+                ),
+                _buildSmsComposer(),
+              ],
+            ),
+          ),
+          if (_showTopBanner)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 8,
+              left: 12,
+              right: 12,
+              child: _buildMessageBanner(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageBanner() {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: -1, end: 0),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) =>
+          Transform.translate(offset: Offset(0, value * 90), child: child),
+      child: Material(
+        color: const Color(0xFF2A2A2A),
+        elevation: 12,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => setState(() => _showTopBanner = false),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E88E5),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Icon(
+                    Icons.chat_bubble,
+                    color: Colors.white,
+                    size: 19,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              widget.response.callerOrSender,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            'Messages • now',
+                            style: GoogleFonts.montserrat(
+                              color: Colors.white54,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _bannerText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.montserrat(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          height: 1.35,
                         ),
                       ),
-                    );
-                  }
-
-                  final messageIndex = index - 1;
-                  if (messageIndex < _smsMessages.length) {
-                    return _buildSmsBubble(_smsMessages[messageIndex]);
-                  }
-                  return _buildTypingBubble();
-                },
-              ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            _buildSmsComposer(),
-          ],
+          ),
         ),
       ),
     );
@@ -2088,6 +2427,9 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       _smsTyping = false;
     });
     _scrollSmsToEnd();
+    if (segments.isNotEmpty) {
+      _announceIncomingSms(segments.last);
+    }
   }
 
   void _scrollSmsToEnd() {
@@ -2105,108 +2447,371 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   Widget _buildReminderUI(BuildContext context) {
     final r = widget.response;
-    return Scaffold(
-      backgroundColor: const Color(0xFF0A0A0A),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Spacer(),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF161616),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: const Color(0xFFFF1E00),
-                    width: 1.5,
+    final clock = _formatClock(_reminderTime);
+
+    if (_reminderSnoozed) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF101010),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.snooze, color: Color(0xFFFF1E00), size: 54),
+                const SizedBox(height: 16),
+                Text(
+                  'Reminder snoozed',
+                  style: GoogleFonts.montserrat(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.notifications_active,
-                          color: Color(0xFFFF1E00),
-                          size: 28,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            r.callerOrSender.toUpperCase(),
-                            style: GoogleFonts.montserrat(
-                              color: const Color(0xFFFF5940),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
+                const SizedBox(height: 8),
+                Text(
+                  '${r.headline} • rings again in 5 minutes',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.montserrat(
+                    color: Colors.white60,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: OutlinedButton(
+                    onPressed: _dismissReminder,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white24),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
-                    const SizedBox(height: 16),
-                    Text(
-                      r.headline,
+                    child: Text(
+                      'Dismiss',
                       style: GoogleFonts.montserrat(
-                        color: Colors.white,
-                        fontSize: 22,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      r.phoneOrSubtitle,
-                      style: GoogleFonts.montserrat(
-                        color: Colors.white60,
-                        fontSize: 13,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF101010),
+      body: Stack(
+        children: [
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 10, 22, 24),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        onPressed: _dismissReminder,
+                        icon: const Icon(Icons.close, color: Colors.white70),
+                        tooltip: 'Dismiss',
                       ),
-                    ),
-                    const SizedBox(height: 18),
-                    ...r.scriptLines.map(
-                      (line) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
+                      Expanded(
                         child: Text(
-                          line,
+                          'Calendar',
+                          textAlign: TextAlign.center,
                           style: GoogleFonts.montserrat(
                             color: Colors.white,
                             fontSize: 15,
-                            height: 1.4,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: ElevatedButton(
-                  onPressed: _endOrDismiss,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFF1E00),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                      IconButton(
+                        onPressed: _dismissReminder,
+                        icon: const Icon(
+                          Icons.more_vert,
+                          color: Colors.white70,
+                        ),
+                        tooltip: 'More',
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Text(
+                    clock,
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white,
+                      fontSize: 58,
+                      fontWeight: FontWeight.w300,
+                      letterSpacing: -1.5,
                     ),
                   ),
-                  child: Text(
-                    'ACKNOWLEDGE REMINDER',
-                    style: GoogleFonts.montserrat(fontWeight: FontWeight.w700),
+                  Text(
+                    'Today',
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white54,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
+                  const SizedBox(height: 26),
+                  Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1C1C1E),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white10),
+                    ),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            width: 5,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFFF3B30),
+                              borderRadius: BorderRadius.only(
+                                topLeft: Radius.circular(20),
+                                bottomLeft: Radius.circular(20),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                16,
+                                18,
+                                16,
+                                18,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.event_available,
+                                        color: Color(0xFFFF6B5E),
+                                        size: 18,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Calendar Reminder',
+                                        style: GoogleFonts.montserrat(
+                                          color: const Color(0xFFFF6B5E),
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.4,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    r.headline,
+                                    style: GoogleFonts.montserrat(
+                                      color: Colors.white,
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.25,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    '$clock • ${r.phoneOrSubtitle}',
+                                    style: GoogleFonts.montserrat(
+                                      color: Colors.white60,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  ...r.scriptLines.map(
+                                    (line) => Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 10,
+                                      ),
+                                      child: Text(
+                                        line,
+                                        style: GoogleFonts.montserrat(
+                                          color: Colors.white70,
+                                          fontSize: 14,
+                                          height: 1.45,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 52,
+                          child: OutlinedButton.icon(
+                            onPressed: _snoozeReminder,
+                            icon: const Icon(Icons.snooze, size: 19),
+                            label: Text(
+                              'SNOOZE',
+                              style: GoogleFonts.montserrat(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white24),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: SizedBox(
+                          height: 52,
+                          child: ElevatedButton.icon(
+                            onPressed: _dismissReminder,
+                            icon: const Icon(Icons.alarm_off, size: 19),
+                            label: Text(
+                              'DISMISS',
+                              style: GoogleFonts.montserrat(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFFF3B30),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 6,
+            left: 10,
+            right: 10,
+            child: _buildReminderBanner(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReminderBanner() {
+    final r = widget.response;
+    return Material(
+      color: const Color(0xFF26262A),
+      elevation: 14,
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFF3B30),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: const Icon(
+                Icons.calendar_month,
+                color: Colors.white,
+                size: 19,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Calendar • now',
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white54,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    r.headline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.montserrat(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: _snoozeReminder,
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFFFF6B5E),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 36),
+              ),
+              child: Text(
+                'Snooze',
+                style: GoogleFonts.montserrat(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _dismissReminder,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white70,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 36),
+              ),
+              child: Text(
+                'Dismiss',
+                style: GoogleFonts.montserrat(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
+  }
+
+  String _formatClock(DateTime time) {
+    final hour = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final minute = time.minute.toString().padLeft(2, '0');
+    final period = time.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $period';
   }
 }
 

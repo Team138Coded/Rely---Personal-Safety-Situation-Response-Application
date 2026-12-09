@@ -20,6 +20,7 @@ import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/services/response_service.dart';
 import 'package:relyapp/services/settings_service.dart';
 import 'package:relyapp/services/sms_sender_background.dart';
+import 'package:relyapp/utils/fake_event_delay.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -41,6 +42,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   UncertaintyFormat _selectedFormat = UncertaintyFormat.call;
   CallScriptLanguage _selectedLanguage = CallScriptLanguage.english;
   CallerVoice _selectedVoice = CallerVoice.auto;
+  String _selectedPersona = 'Ammi';
+  Duration _selectedDelay = Duration.zero;
   bool _generatingResponse = false;
   bool _isSigningOut = false;
   StreamSubscription<AuthState>? _authSubscription;
@@ -173,11 +176,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         format: _selectedFormat,
         language: _selectedLanguage,
         voiceGender: _selectedVoice.wire,
+        persona: _selectedPersona,
       );
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => FakeResponseScreen(response: response),
+          builder: (_) =>
+              FakeResponseScreen(response: response, delay: _selectedDelay),
         ),
       );
     } catch (e) {
@@ -198,6 +203,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           format: _selectedFormat,
           language: _selectedLanguage,
           voiceGender: _selectedVoice.wire,
+          persona: _selectedPersona,
+          delay: _selectedDelay,
         ),
       ),
     );
@@ -539,6 +546,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     _buildVoiceChip('Auto', CallerVoice.auto),
                     _buildVoiceChip('Female', CallerVoice.female),
                     _buildVoiceChip('Male', CallerVoice.male),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'Persona',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                    _buildPersonaChip('Ammi'),
+                    _buildPersonaChip('Abu'),
+                    _buildPersonaChip('Bhai'),
+                    _buildPersonaChip('Aapi'),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      'Trigger after',
+                      style: GoogleFonts.montserrat(
+                        color: Colors.white54,
+                        fontSize: 12,
+                      ),
+                    ),
+                    ...FakeEventDelay.presets.map(_buildDelayChip),
+                    _buildCustomDelayChip(),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -966,6 +1009,196 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       onSelected: (_) => setState(() => _selectedVoice = voice),
     );
+  }
+
+  /// Build a persona selector chip (`Ammi`, `Abu`, `Bhai`, `Aapi`).
+  Widget _buildPersonaChip(String persona) {
+    final selected = _selectedPersona == persona;
+    return ChoiceChip(
+      label: Text(
+        persona,
+        style: GoogleFonts.montserrat(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: const Color(0xFF161616),
+      selectedColor: const Color(0xFFFF1E00),
+      side: BorderSide(
+        color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+      ),
+      onSelected: (_) => setState(() => _selectedPersona = persona),
+    );
+  }
+
+  /// Build a delay preset chip.
+  Widget _buildDelayChip(FakeEventDelay preset) {
+    final selected = _selectedDelay == preset.duration;
+    return ChoiceChip(
+      label: Text(
+        preset.label,
+        style: GoogleFonts.montserrat(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: const Color(0xFF161616),
+      selectedColor: const Color(0xFFFF1E00),
+      side: BorderSide(
+        color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+      ),
+      onSelected: (_) => setState(() => _selectedDelay = preset.duration),
+    );
+  }
+
+  /// Custom minutes/seconds delay selector.
+  Widget _buildCustomDelayChip() {
+    final isPreset = FakeEventDelay.presets.any(
+      (preset) => preset.duration == _selectedDelay,
+    );
+    final selected = !isPreset;
+    return ChoiceChip(
+      avatar: Icon(
+        Icons.timer_outlined,
+        size: 15,
+        color: selected ? Colors.white : Colors.white70,
+      ),
+      label: Text(
+        selected ? FakeEventDelay.format(_selectedDelay) : 'Custom',
+        style: GoogleFonts.montserrat(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: const Color(0xFF161616),
+      selectedColor: const Color(0xFFFF1E00),
+      side: BorderSide(
+        color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+      ),
+      onSelected: (_) => unawaited(_pickCustomDelay()),
+    );
+  }
+
+  Future<void> _pickCustomDelay() async {
+    final minutesController = TextEditingController();
+    final secondsController = TextEditingController();
+    final result = await showDialog<Duration>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF161616),
+        title: Text(
+          'Custom delay',
+          style: GoogleFonts.montserrat(
+            color: Colors.white,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Trigger this fake event after a custom countdown.',
+              style: GoogleFonts.montserrat(
+                color: Colors.white60,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: minutesController,
+                    keyboardType: TextInputType.number,
+                    autofocus: true,
+                    style: GoogleFonts.montserrat(color: Colors.white),
+                    cursorColor: const Color(0xFFFF1E00),
+                    decoration: InputDecoration(
+                      labelText: 'Minutes',
+                      labelStyle: GoogleFonts.montserrat(color: Colors.white54),
+                      filled: true,
+                      fillColor: const Color(0xFF0A0A0A),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: secondsController,
+                    keyboardType: TextInputType.number,
+                    style: GoogleFonts.montserrat(color: Colors.white),
+                    cursorColor: const Color(0xFFFF1E00),
+                    decoration: InputDecoration(
+                      labelText: 'Seconds',
+                      labelStyle: GoogleFonts.montserrat(color: Colors.white54),
+                      filled: true,
+                      fillColor: const Color(0xFF0A0A0A),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.montserrat(color: Colors.white60),
+            ),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFFF1E00),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () {
+              final minutes = int.tryParse(minutesController.text.trim()) ?? 0;
+              final seconds = int.tryParse(secondsController.text.trim()) ?? 0;
+              final total = Duration(
+                minutes: minutes.clamp(0, 720).toInt(),
+                seconds: seconds.clamp(0, 59).toInt(),
+              );
+              Navigator.of(dialogContext)
+                  .pop(total > Duration.zero ? total : null);
+            },
+            child: Text(
+              'Set delay',
+              style: GoogleFonts.montserrat(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    minutesController.dispose();
+    secondsController.dispose();
+
+    if (result != null && result > Duration.zero && mounted) {
+      setState(() => _selectedDelay = result);
+    }
   }
 
   /// Build a situation type chip

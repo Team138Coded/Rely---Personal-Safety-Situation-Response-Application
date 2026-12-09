@@ -115,6 +115,7 @@ class UncertaintyResponse {
     required this.isFromAi,
     this.language = CallScriptLanguage.english,
     this.voiceGender = 'auto',
+    this.persona = '',
   });
 
   final String situation;
@@ -126,6 +127,14 @@ class UncertaintyResponse {
   final bool isFromAi;
   final CallScriptLanguage language;
   final String voiceGender;
+
+  /// The explicit persona chosen by the user (`Ammi`, `Abu`, `Bhai`, `Aapi`).
+  /// Falls back to [callerOrSender] when empty.
+  final String persona;
+
+  /// Persona used for prompts and fallback replies.
+  String get activePersona =>
+      persona.trim().isNotEmpty ? persona.trim() : callerOrSender;
 }
 
 class _CallerProfile {
@@ -232,12 +241,17 @@ class FallbackResponses {
     String customText = '',
     CallScriptLanguage language = CallScriptLanguage.english,
     String voiceGender = 'auto',
+    String persona = '',
   }) {
     final key = situation.trim().toLowerCase();
     final profile = _profiles[key] ?? _profiles['custom']!;
     final safeKey = _profiles.containsKey(key) ? key : 'custom';
     final context = customText.trim();
-    final gender = CallerVoiceResolver.resolve(voiceGender, profile.name);
+    final selectedPersona = persona.trim();
+    final resolvedName = selectedPersona.isNotEmpty
+        ? selectedPersona
+        : profile.name;
+    final gender = CallerVoiceResolver.resolve(voiceGender, resolvedName);
 
     switch (format) {
       case UncertaintyFormat.call:
@@ -255,19 +269,20 @@ class FallbackResponses {
         return UncertaintyResponse(
           situation: situation,
           format: UncertaintyFormat.call,
-          callerOrSender: profile.name,
+          callerOrSender: resolvedName,
           phoneOrSubtitle: profile.phone,
           headline: profile.headline,
           scriptLines: lines,
           isFromAi: false,
           language: language,
           voiceGender: gender.wire,
+          persona: selectedPersona,
         );
       case UncertaintyFormat.message:
         return UncertaintyResponse(
           situation: situation,
           format: UncertaintyFormat.message,
-          callerOrSender: profile.name,
+          callerOrSender: resolvedName,
           phoneOrSubtitle: 'SMS • Just now',
           headline: profile.headline,
           scriptLines: language == CallScriptLanguage.urdu
@@ -282,6 +297,7 @@ class FallbackResponses {
           isFromAi: false,
           language: language,
           voiceGender: gender.wire,
+          persona: selectedPersona,
         );
       case UncertaintyFormat.reminder:
         return UncertaintyResponse(
@@ -308,6 +324,7 @@ class FallbackResponses {
           isFromAi: false,
           language: language,
           voiceGender: gender.wire,
+          persona: selectedPersona,
         );
     }
   }
@@ -323,12 +340,24 @@ class ResponseService {
   final http.Client _httpClient;
   final HistoryService _historyService;
 
+  /// Gemini models tried in order. `gemini-2.0-flash` was retired, so a
+  /// request against only that model returns 404 and silently leaves every
+  /// conversation on the same local fallback line. Trying the current models
+  /// in order keeps the live conversation working even when one alias is
+  /// unavailable for a project.
+  static const List<String> _geminiModels = [
+    'gemini-2.5-flash',
+    'gemini-flash-latest',
+    'gemini-2.0-flash',
+  ];
+
   Future<UncertaintyResponse> generateResponse({
     required String situation,
     String customText = '',
     UncertaintyFormat format = UncertaintyFormat.call,
     CallScriptLanguage language = CallScriptLanguage.english,
     String voiceGender = 'auto',
+    String persona = '',
   }) async {
     final sanitizedCustom = customText.trim();
     if (sanitizedCustom.isNotEmpty &&
@@ -342,6 +371,7 @@ class ResponseService {
       customText: sanitizedCustom,
       language: language,
       voiceGender: voiceGender,
+      persona: persona,
     );
 
     final apiKey = Env.geminiApiKey;
@@ -354,6 +384,7 @@ class ResponseService {
           format: format,
           language: language,
           voiceGender: voiceGender,
+          persona: persona,
         );
         if (aiResult != null) {
           result = aiResult;
@@ -387,114 +418,233 @@ class ResponseService {
     if (transcript.isEmpty) return null;
 
     if (AppValidators.containsPromptInjection(transcript)) {
-      return _conversationFallback(scenario.language);
+      return _contextualFallback(
+        scenario: scenario,
+        history: history,
+        isSms: false,
+      );
     }
 
-    final apiKey = Env.geminiApiKey;
-    if (apiKey != null && apiKey.isNotEmpty) {
-      try {
-        final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
-        );
+    final persona = scenario.activePersona;
+    final languageLabel = scenario.language == CallScriptLanguage.urdu
+        ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
+        : 'casual Pakistani English (Roman Urdu words are fine)';
+    final opening = scenario.scriptLines
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .join('\n');
 
-        final languageLabel = scenario.language == CallScriptLanguage.urdu
-            ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
-            : 'casual Pakistani English (Roman Urdu words are fine)';
-
-        final transcriptLines = history
-            .take(12)
-            .map((entry) {
-              final who = entry['role'] == 'user' ? 'USER' : 'CALLER';
-              return '$who: ${entry['text'] ?? ''}';
-            })
-            .join('\n');
-
-        final prompt =
-            '''
-You are role-playing a real phone call for a personal safety app. Stay fully in character.
-Caller persona: ${scenario.callerOrSender}
+    final systemInstruction =
+        '''
+You are $persona, role-playing a real 1-on-1 phone call for a personal safety app.
+Persona: $persona
 Situation / reason for the call: ${scenario.situation}
 ${scenario.headline}
 Language: $languageLabel
 
-Conversation so far:
-$transcriptLines
-USER (new): $transcript
+Your opening lines in this call were:
+$opening
 
-Reply as the caller to what the USER just said:
+Rules:
+- Always reply directly to what the USER just said, as $persona.
 - 1 or 2 very short spoken sentences, like a real phone call.
 - Natural fillers are welcome ("hmm", "acha", "yaar", "bas", "theek hai").
 - Never narrate, never use quotation marks, emojis, or stage directions.
-- Keep the safety excuse believable and consistent with the situation.
+- Keep the safety excuse believable and consistent.
 - If the user says they are coming or ending the call, acknowledge it briefly.
+- Never repeat your previous line; every reply must react to the newest user turn.
 
 Respond ONLY with valid JSON: {"reply": "your spoken reply"}
 ''';
 
+    final reply = await _requestConversationReply(
+      apiKey: Env.geminiApiKey,
+      systemInstruction: systemInstruction,
+      history: history,
+      userMessage: transcript,
+      maxOutputTokens: 160,
+    );
+    if (reply != null && reply.isNotEmpty) return reply;
+
+    return _contextualFallback(
+      scenario: scenario,
+      history: history,
+      isSms: false,
+    );
+  }
+
+  String _contextualFallback({
+    required UncertaintyResponse scenario,
+    required List<Map<String, String>> history,
+    required bool isSms,
+  }) {
+    final userTurns = history.where((entry) => entry['role'] == 'user').length;
+    final lines = scenario.scriptLines
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+
+    if (lines.isNotEmpty) {
+      final index = (userTurns - 1).clamp(0, lines.length - 1).toInt();
+      final candidate = lines[index];
+      String? previous;
+      for (final entry in history.reversed) {
+        if (entry['role'] != 'user') {
+          previous = (entry['text'] ?? '').trim();
+          break;
+        }
+      }
+      if (candidate != previous) return candidate;
+      if (lines.length > 1) return lines[(index + 1) % lines.length];
+    }
+
+    if (scenario.language == CallScriptLanguage.urdu) {
+      return isSms
+          ? 'ٹھیک ہے، میں انتظار کر رہا ہوں۔ جلدی آ جاؤ۔'
+          : 'ہاں بیٹا، سن رہا ہوں۔ تم بتاؤ، کہاں ہو؟';
+    }
+    return isSms
+        ? 'Theek hai, main wait kar raha hoon. Jaldi ajao.'
+        : 'Haan beta, sun raha hoon. Tum batao, kahan ho?';
+  }
+
+  /// Sends a real multi-turn conversation to Gemini.
+  ///
+  /// [history] becomes the `contents` array (`user` / `model` turns) and the
+  /// persona/language briefing becomes `systemInstruction`, so every user
+  /// reply gets a fresh contextual answer instead of a cached one-liner.
+  Future<String?> _requestConversationReply({
+    required String? apiKey,
+    required String systemInstruction,
+    required List<Map<String, String>> history,
+    required String userMessage,
+    required int maxOutputTokens,
+  }) async {
+    if (apiKey == null || apiKey.isEmpty) return null;
+
+    final contents = _buildConversationContents(history, userMessage);
+    if (contents.isEmpty) return null;
+
+    for (final model in _geminiModels) {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+      );
+      try {
         final response = await _httpClient
             .post(
               uri,
               headers: {'Content-Type': 'application/json'},
               body: jsonEncode({
-                'contents': [
-                  {
-                    'parts': [
-                      {'text': prompt},
-                    ],
-                  },
-                ],
+                'systemInstruction': {
+                  'parts': [
+                    {'text': systemInstruction},
+                  ],
+                },
+                'contents': contents,
                 'generationConfig': {
-                  'temperature': 0.9,
-                  'maxOutputTokens': 120,
+                  'temperature': 0.95,
+                  'maxOutputTokens': maxOutputTokens,
                 },
               }),
             )
-            .timeout(const Duration(seconds: 8));
+            .timeout(const Duration(seconds: 12));
 
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          final candidates = body['candidates'] as List<dynamic>?;
-          final content =
-              candidates?.isNotEmpty == true
-              ? candidates!.first['content'] as Map<String, dynamic>?
-              : null;
-          final parts = content?['parts'] as List<dynamic>?;
-          final rawText = parts?.isNotEmpty == true
-              ? (parts!.first['text'] ?? '').toString().trim()
-              : '';
-          final cleaned = rawText
-              .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
-              .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
-              .replaceAll(RegExp(r'```$', multiLine: true), '')
-              .trim();
-          if (cleaned.isNotEmpty) {
-            try {
-              final parsed = jsonDecode(cleaned);
-              if (parsed is Map<String, dynamic>) {
-                final reply = _cleanScriptLine(
-                  (parsed['reply'] ?? '').toString(),
-                );
-                if (reply.isNotEmpty) return reply;
-              }
-            } catch (_) {
-              final reply = _cleanScriptLine(cleaned);
-              if (reply.isNotEmpty) return reply;
-            }
-          }
+        if (response.statusCode != 200) {
+          // Retired/misnamed models return 404; try the next model instead of
+          // silently dropping to the fixed fallback line.
+          continue;
         }
+
+        final parsed = _parseReplyText(_extractGeminiText(response.body));
+        if (parsed != null && parsed.isNotEmpty) return parsed;
       } catch (_) {
-        // Fall through to an in-character local reply.
+        // Network error or malformed response: try the next model.
       }
     }
-
-    return _conversationFallback(scenario.language);
+    return null;
   }
 
-  String _conversationFallback(CallScriptLanguage language) {
-    if (language == CallScriptLanguage.urdu) {
-      return 'ہاں بیٹا، جلدی آ جاؤ۔ سب تمہارا انتظار کر رہے ہیں۔';
+  /// Converts the visible thread into alternating Gemini turns.
+  ///
+  /// The opening scripted lines live in the system instruction, so a thread
+  /// that starts with the persona is trimmed until the first user turn.
+  static List<Map<String, dynamic>> _buildConversationContents(
+    List<Map<String, String>> history,
+    String userMessage,
+  ) {
+    final contents = <Map<String, dynamic>>[];
+
+    void addTurn(String role, String text) {
+      final value = text.trim();
+      if (value.isEmpty) return;
+      // Gemini multi-turn requests must start with a user turn.
+      if (contents.isEmpty && role == 'model') return;
+      if (contents.isNotEmpty && contents.last['role'] == role) {
+        final parts = contents.last['parts'] as List<Map<String, String>>;
+        final previous = parts.first['text'] ?? '';
+        parts[0] = {'text': '$previous\n$value'};
+        return;
+      }
+      contents.add({
+        'role': role,
+        'parts': [
+          {'text': value},
+        ],
+      });
     }
-    return 'Haan, jaldi ajao. Sab tumhara wait kar rahe hain.';
+
+    for (final entry in history) {
+      addTurn(entry['role'] == 'user' ? 'user' : 'model', entry['text'] ?? '');
+    }
+
+    final last = history.isEmpty ? null : history.last;
+    final alreadyIncluded =
+        last != null &&
+        last['role'] == 'user' &&
+        (last['text'] ?? '').trim() == userMessage.trim();
+    if (!alreadyIncluded) addTurn('user', userMessage);
+
+    if (contents.isEmpty) {
+      addTurn('user', userMessage.isEmpty ? 'Hello?' : userMessage);
+    } else if (contents.last['role'] == 'model') {
+      addTurn('user', '...');
+    }
+    return contents;
+  }
+
+  static String _extractGeminiText(String body) {
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final candidates = decoded['candidates'] as List<dynamic>?;
+    if (candidates == null || candidates.isEmpty) return '';
+    final content = candidates.first['content'] as Map<String, dynamic>?;
+    final parts = content?['parts'] as List<dynamic>?;
+    if (parts == null || parts.isEmpty) return '';
+    return (parts.first['text'] ?? '').toString().trim();
+  }
+
+  static String? _parseReplyText(String raw) {
+    if (raw.trim().isEmpty) return null;
+    final cleaned = raw
+        .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
+        .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
+        .replaceAll(RegExp(r'```$', multiLine: true), '')
+        .trim();
+    if (cleaned.isEmpty) return null;
+    try {
+      final parsed = jsonDecode(cleaned);
+      if (parsed is Map<String, dynamic>) {
+        for (final key in const ['reply', 'message', 'text']) {
+          final value = _cleanScriptLine((parsed[key] ?? '').toString());
+          if (value.isNotEmpty) return value;
+        }
+      }
+    } catch (_) {
+      // A truncated JSON object is not a usable reply.
+      if (cleaned.startsWith('{') || cleaned.startsWith('[')) return null;
+      final reply = _cleanScriptLine(cleaned);
+      if (reply.isNotEmpty) return reply;
+    }
+    return null;
   }
 
   /// Generates the sender's next SMS reply in the interactive message thread.
@@ -510,113 +660,58 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     if (message.isEmpty) return null;
 
     if (AppValidators.containsPromptInjection(message)) {
-      return _smsFallback(scenario.language);
+      return _contextualFallback(
+        scenario: scenario,
+        history: history,
+        isSms: true,
+      );
     }
 
-    final apiKey = Env.geminiApiKey;
-    if (apiKey != null && apiKey.isNotEmpty) {
-      try {
-        final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
-        );
+    final persona = scenario.activePersona;
+    final languageLabel = scenario.language == CallScriptLanguage.urdu
+        ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
+        : 'casual Pakistani English with Roman Urdu words allowed';
+    final opening = scenario.scriptLines
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .join('\n');
 
-        final languageLabel = scenario.language == CallScriptLanguage.urdu
-            ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
-            : 'casual Pakistani English with Roman Urdu words allowed';
-
-        final thread = history
-            .take(20)
-            .map((entry) {
-              final who = entry['role'] == 'user' ? 'ME' : 'SENDER';
-              return '$who: ${entry['text'] ?? ''}';
-            })
-            .join('\n');
-
-        final prompt =
-            '''
-You are the sender in a realistic SMS conversation for a personal safety app.
-Sender persona: ${scenario.callerOrSender}
+    final systemInstruction =
+        '''
+You are $persona, the sender in a realistic 1-on-1 SMS conversation for a personal safety app.
+Sender persona: $persona
 Situation / reason: ${scenario.situation}
 ${scenario.headline}
 Language: $languageLabel
 
-Thread so far:
-$thread
-ME (new): $message
+The messages you already sent were:
+$opening
 
-Reply as the SENDER over SMS:
+Rules:
+- Always reply directly to my newest message, as $persona.
 - 1 or 2 short casual text messages.
-- Match the sender's persona and keep the safety excuse consistent.
+- Match the persona and keep the safety excuse consistent.
 - Everyday texting tone, no quotation marks, no emojis, no narration.
 - If I say I am on my way or ending the chat, acknowledge briefly.
+- Never repeat your previous message; react to what I just said.
 
 Respond ONLY with valid JSON: {"reply": "your SMS reply"}
 ''';
 
-        final response = await _httpClient
-            .post(
-              uri,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'contents': [
-                  {
-                    'parts': [
-                      {'text': prompt},
-                    ],
-                  },
-                ],
-                'generationConfig': {
-                  'temperature': 0.9,
-                  'maxOutputTokens': 120,
-                },
-              }),
-            )
-            .timeout(const Duration(seconds: 8));
+    final reply = await _requestConversationReply(
+      apiKey: Env.geminiApiKey,
+      systemInstruction: systemInstruction,
+      history: history,
+      userMessage: message,
+      maxOutputTokens: 160,
+    );
+    if (reply != null && reply.isNotEmpty) return reply;
 
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          final candidates = body['candidates'] as List<dynamic>?;
-          final content =
-              candidates?.isNotEmpty == true
-              ? candidates!.first['content'] as Map<String, dynamic>?
-              : null;
-          final parts = content?['parts'] as List<dynamic>?;
-          final rawText = parts?.isNotEmpty == true
-              ? (parts!.first['text'] ?? '').toString().trim()
-              : '';
-          final cleaned = rawText
-              .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
-              .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
-              .replaceAll(RegExp(r'```$', multiLine: true), '')
-              .trim();
-          if (cleaned.isNotEmpty) {
-            try {
-              final parsed = jsonDecode(cleaned);
-              if (parsed is Map<String, dynamic>) {
-                final reply = _cleanScriptLine(
-                  (parsed['reply'] ?? '').toString(),
-                );
-                if (reply.isNotEmpty) return reply;
-              }
-            } catch (_) {
-              final reply = _cleanScriptLine(cleaned);
-              if (reply.isNotEmpty) return reply;
-            }
-          }
-        }
-      } catch (_) {
-        // Fall through to an in-character local reply.
-      }
-    }
-
-    return _smsFallback(scenario.language);
-  }
-
-  String _smsFallback(CallScriptLanguage language) {
-    if (language == CallScriptLanguage.urdu) {
-      return 'ٹھیک ہے، میں انتظار کر رہا ہوں۔ جلدی آ جاؤ۔';
-    }
-    return 'Theek hai, main wait kar raha hoon. Jaldi ajao.';
+    return _contextualFallback(
+      scenario: scenario,
+      history: history,
+      isSms: true,
+    );
   }
 
   Future<UncertaintyResponse?> _fetchFromGemini({
@@ -626,10 +721,9 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
     required UncertaintyFormat format,
     required CallScriptLanguage language,
     required String voiceGender,
+    required String persona,
   }) async {
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey',
-    );
+    final selectedPersona = persona.trim();
 
     final formatLabel = switch (format) {
       UncertaintyFormat.call => 'incoming phone call',
@@ -644,8 +738,7 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
     final voiceHint = switch (CallerVoiceResolver.parse(voiceGender)) {
       CallerVoice.male => 'The caller is male — use a male persona/name.',
       CallerVoice.female => 'The caller is female — use a female persona/name.',
-      CallerVoice.auto =>
-        'Choose a persona whose gender is obvious from the name (Ammi = female, Abu = male).',
+      CallerVoice.auto => 'Choose a persona whose gender is obvious from the name (Ammi = female, Abu = male).',
     };
 
     final formatInstructions = switch (format) {
@@ -680,6 +773,10 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
 - English style: casual Pakistani English text-speak, e.g. "Hey, kahan ho? Jaldi ghar ajao, sab wait kar rahe hain."
   Avoid formal phrases like "Please kindly proceed" or long monologues.''';
 
+    final personaInstruction = selectedPersona.isNotEmpty
+        ? 'The caller/sender persona must be "$selectedPersona". Use exactly this name.'
+        : 'Use a realistic close-contact identity such as Ammi, Bhai, Abu, Aapi, Home, Khala, Ali, or Office.';
+
     final prompt =
         '''
 You write believable, calm exit scripts for a personal safety app so the user can leave an uncomfortable situation naturally.
@@ -689,7 +786,7 @@ Language: $languageLabel
 Optional user context: ${customText.isEmpty ? 'None' : customText}
 
 Requirements:
-- Use a realistic close-contact identity such as Ammi, Bhai, Abu, Home, Khala, Ali, or Office.
+- $personaInstruction
 - $voiceHint
 - Keep every line short, spoken, and safe for text-to-speech.
 $urduStyleRule
@@ -707,41 +804,50 @@ Respond ONLY with valid JSON matching this exact schema:
 }
 ''';
 
-    final response = await _httpClient
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'contents': [
-              {
-                'parts': [
-                  {'text': prompt},
+    String? rawText;
+    for (final model in _geminiModels) {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+      );
+      try {
+        final response = await _httpClient
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'role': 'user',
+                    'parts': [
+                      {'text': prompt},
+                    ],
+                  },
                 ],
-              },
-            ],
-            'generationConfig': {'temperature': 0.8, 'maxOutputTokens': 360},
-          }),
-        )
-        .timeout(const Duration(seconds: 7));
+                'generationConfig': {
+                  'temperature': 0.8,
+                  'maxOutputTokens': 360,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
 
-    if (response.statusCode != 200) return null;
+        if (response.statusCode != 200) continue;
+        rawText = _extractGeminiText(response.body);
+        if (rawText.trim().isNotEmpty) break;
+      } catch (_) {
+        // Try the next model.
+      }
+    }
 
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
-    final candidates = body['candidates'] as List<dynamic>?;
-    if (candidates == null || candidates.isEmpty) return null;
+    if (rawText == null || rawText.trim().isEmpty) return null;
 
-    final content = candidates.first['content'] as Map<String, dynamic>?;
-    final parts = content?['parts'] as List<dynamic>?;
-    if (parts == null || parts.isEmpty) return null;
-
-    var rawText = (parts.first['text'] ?? '').toString().trim();
-    rawText = rawText
+    final cleanText = rawText
         .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
         .replaceAll(RegExp(r'^```\s*', multiLine: true), '')
         .replaceAll(RegExp(r'```$', multiLine: true), '')
         .trim();
 
-    final parsed = jsonDecode(rawText);
+    final parsed = jsonDecode(cleanText);
     if (parsed is! Map<String, dynamic>) return null;
 
     final linesRaw = parsed['scriptLines'];
@@ -759,18 +865,20 @@ Respond ONLY with valid JSON matching this exact schema:
       customText: customText,
       language: language,
       voiceGender: voiceGender,
+      persona: selectedPersona,
     );
 
     final rawPhone = (parsed['phoneOrSubtitle'] ?? fallback.phoneOrSubtitle)
         .toString()
         .trim();
-    final callerName = (parsed['callerOrSender'] ?? fallback.callerOrSender)
+    final aiName = (parsed['callerOrSender'] ?? fallback.callerOrSender)
         .toString()
         .trim();
-    final resolvedGender = CallerVoiceResolver.resolve(
-      voiceGender,
-      callerName,
-    );
+    final callerName =
+        selectedPersona.isNotEmpty && format != UncertaintyFormat.reminder
+        ? selectedPersona
+        : aiName;
+    final resolvedGender = CallerVoiceResolver.resolve(voiceGender, callerName);
 
     return UncertaintyResponse(
       situation: situation,
@@ -784,6 +892,7 @@ Respond ONLY with valid JSON matching this exact schema:
       isFromAi: true,
       language: language,
       voiceGender: resolvedGender.wire,
+      persona: selectedPersona,
     );
   }
 
