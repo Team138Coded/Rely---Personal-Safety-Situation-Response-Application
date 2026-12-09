@@ -44,7 +44,6 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   final SpeechToText _speech = SpeechToText();
 
   Timer? _callTimer;
-  Timer? _connectDelay;
   Timer? _listenTimeout;
   StreamSubscription<CallEvent?>? _callKitEvents;
 
@@ -100,7 +99,6 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   @override
   void dispose() {
     _callTimer?.cancel();
-    _connectDelay?.cancel();
     _listenTimeout?.cancel();
     _callKitEvents?.cancel();
     _pulseController.dispose();
@@ -121,6 +119,19 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Future<void> _startIncomingCall() async {
+    // The Gemini caller script was already fetched before this screen opened,
+    // so the instant the call begins ringing we synthesise the opening
+    // sentence and warm the on-device voice. That happens before Answer, so
+    // tapping Answer plays pre-buffered audio with no dead air.
+    unawaited(
+      _audio.preBufferFirstLine(
+        widget.response.scriptLines,
+        widget.response.language,
+        voiceGender: widget.response.voiceGender,
+        callerName: widget.response.callerOrSender,
+      ),
+    );
+
     if (CallKitService.isSupported) {
       _callKitEvents = _callKit.events.listen(_handleCallKitEvent);
       final id = _callKit.createCallId();
@@ -132,9 +143,6 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
         handle: _dialableNumber(widget.response.phoneOrSubtitle),
       );
       _nativeCallShown = result.shown;
-
-      // Pre-buffer the first spoken line so Answer-tap playback starts <150ms.
-      unawaited(_audio.preBufferFirstLine(widget.response.scriptLines, widget.response.language));
 
       if (!result.shown && mounted && !_callAccepted && !_isLeaving) {
         await _audio.startRinging();
@@ -212,10 +220,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       }
     }
 
-    _connectDelay = Timer(
-      const Duration(milliseconds: 1500),
-      () => unawaited(_beginCallAudio()),
-    );
+    // Upgrade 5: the opening line is already pre-buffered and the on-device
+    // voice is warmed, so start the call audio immediately instead of holding
+    // a long "Connecting…" gap. Audio begins within ~150 ms of the tap.
+    unawaited(_beginCallAudio());
   }
 
   Future<void> _beginCallAudio() async {
@@ -560,7 +568,6 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     _isLeaving = true;
 
     _callTimer?.cancel();
-    _connectDelay?.cancel();
     _listenTimeout?.cancel();
 
     if (_isListening) {

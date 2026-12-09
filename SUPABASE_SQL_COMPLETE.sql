@@ -169,7 +169,7 @@ CREATE TABLE public.emergency_events (
   user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
   contact_id UUID REFERENCES public.emergency_contacts(id) ON DELETE SET NULL,
   phone_number TEXT NOT NULL,
-  event_type VARCHAR(50) NOT NULL DEFAULT 'sos' CHECK (event_type IN ('sos', 'check_in', 'duress', 'demo_test')),
+  event_type VARCHAR(50) NOT NULL DEFAULT 'sos' CHECK (event_type IN ('sos', 'check_in', 'duress')),
   status VARCHAR(50) NOT NULL DEFAULT 'sent' CHECK (status IN ('sent', 'delivered', 'read', 'failed', 'expired', 'resolved')),
   location_latitude DECIMAL(10, 6),
   location_longitude DECIMAL(10, 6),
@@ -346,7 +346,7 @@ FROM auth.users au
 ON CONFLICT (id) DO UPDATE SET
   email_verified = TRUE,
   full_name = COALESCE(users.full_name, EXCLUDED.full_name);
-
+  
 -- =============================================
 -- 15. OPTIONAL SAFE HELPER: RESET A TEST USER'S PASSWORD HASH
 -- =============================================
@@ -382,10 +382,3 @@ ON CONFLICT (id) DO UPDATE SET
 --        (encrypted_password = crypt('YourNewPassword', encrypted_password)) AS password_matches
 -- FROM auth.users
 -- WHERE lower(email) = lower('test@example.com');
-
--- 16. DEMO / TEST MODE: allow demo location SMS events in emergency_events.
-ALTER TABLE public.emergency_events
-  DROP CONSTRAINT IF EXISTS emergency_events_event_type_check;
-ALTER TABLE public.emergency_events
-  ADD CONSTRAINT emergency_events_event_type_check
-  CHECK (event_type IN ('sos', 'check_in', 'duress', 'demo_test'));

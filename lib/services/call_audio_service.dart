@@ -27,18 +27,89 @@ class CallAudioService {
   static const double _ringtoneVolume = 0.7;
   static const double _ambientVolume = 0.34;
 
-  /// First spoken line pre-buffered at incoming-call start so Answer-tap
-  /// yields playback in under 150 ms.
+  /// Opening line pre-fetched and pre-buffered the moment the phone starts
+  /// ringing, so tapping Answer starts audible speech in well under 150 ms
+  /// with zero dead air. The neural MP3 is held in memory; the on-device
+  /// engine is also warmed as an instant fallback for offline callers.
   List<String> _preBufferedLines = const [];
   CallScriptLanguage _preBufferedLanguage = CallScriptLanguage.english;
+  String _preBufferedGender = 'auto';
+  String _preBufferedCaller = '';
+  Uint8List? _preBufferedAudio;
+  String _preBufferedAudioText = '';
+  Future<void>? _preBufferFuture;
 
-  Future<void> preBufferFirstLine(List<String> lines, CallScriptLanguage language) async {
-    if (_disposed) return;
-    _preBufferedLines = lines.where((line) => line.trim().isNotEmpty).toList();
+  /// Synthesizes the caller's opening sentence while the phone is still
+  /// ringing (before Answer). Safe to call synchronously from the ring
+  /// gesture; the heavy work runs in the background.
+  Future<void> preBufferFirstLine(
+    List<String> lines,
+    CallScriptLanguage language, {
+    String voiceGender = 'auto',
+    String callerName = '',
+  }) {
+    if (_disposed) return Future<void>.value();
+
+    final cleaned = lines.where((line) => line.trim().isNotEmpty).toList();
+    _preBufferedLines = cleaned;
     _preBufferedLanguage = language;
-    // Prime TTS without starting audible playback.
+    _preBufferedGender = voiceGender;
+    _preBufferedCaller = callerName;
+    _preBufferedAudio = null;
+    // Publish the opening text synchronously so even an Answer tap within the
+    // first few milliseconds can use the pre-warmed device-voice fallback
+    // instead of waiting on the network.
+    _preBufferedAudioText = cleaned.isEmpty
+        ? ''
+        : _speechText(cleaned.first);
+
+    // Stage the voice params so the on-device engine chooses the right
+    // Pakistani voice (Asad for male, Uzma for female) while ringing, letting
+    // the offline fallback speak instantly if the neural engine is unreachable.
+    _language = language;
+    _voiceGender = voiceGender;
+    _callerName = callerName;
+    _ttsReady = false;
+
+    _preBufferFuture = _runPreBuffer(
+      cleaned,
+      language,
+      voiceGender,
+      callerName,
+    );
+    return _preBufferFuture!;
+  }
+
+  Future<void> _runPreBuffer(
+    List<String> lines,
+    CallScriptLanguage language,
+    String voiceGender,
+    String callerName,
+  ) async {
+    // Warm the enhanced device engine + pick its best voice now, so the
+    // offline fallback has no first-utterance cold start on Answer.
     await _prepareTts();
-    await _selectBestVoice();
+    if (_disposed || lines.isEmpty) return;
+
+    final opening = _speechText(lines.first);
+    if (opening.isEmpty) return;
+    _preBufferedAudioText = opening;
+
+    try {
+      final audio = await NeuralTtsService.instance
+          .synthesize(
+            text: opening,
+            language: language,
+            voiceGender: voiceGender,
+            callerName: callerName,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (!_disposed && audio != null && audio.isNotEmpty) {
+        _preBufferedAudio = audio;
+      }
+    } catch (e) {
+      debugPrint('CallAudioService: opening pre-buffer skipped: $e');
+    }
   }
 
   List<String> _lines = const [];
@@ -54,6 +125,13 @@ class CallAudioService {
   bool _disposed = false;
   int _lineIndex = 0;
   int _runId = 0;
+
+  // Voice params the on-device engine is currently prepared for, so Answer
+  // can reuse the ring-time pre-warmed voice instead of re-selecting it.
+  CallScriptLanguage? _preparedLanguage;
+  String? _preparedGender;
+  String? _preparedCaller;
+  Future<void>? _ttsPrepareFuture;
 
   void Function(int index, String line)? _onLineStarted;
   VoidCallback? _onFinished;
@@ -135,8 +213,8 @@ class CallAudioService {
 
   /// Starts the in-call ambience and caller speech.
   ///
-  /// The caller screen owns the 1.5-second answer delay so it can show a
-  /// "Connecting…" state before audio begins.
+  /// The caller screen starts this immediately on Answer; the opening line was
+  /// pre-buffered while ringing so there is no audible connection gap.
   Future<void> beginCall({
     required List<String> lines,
     required CallScriptLanguage language,
@@ -161,10 +239,9 @@ class CallAudioService {
     _onLineStarted = onLineStarted;
     _onFinished = onFinished;
 
-    // Each call may use a different language/gender, so voices are re-selected
-    // once per answered call instead of being cached forever. The neural
-    // engine is retried on every new call in case the previous call was offline.
-    _ttsReady = false;
+    // Reuse the voice that was pre-warmed while ringing when the persona
+    // matches; otherwise _prepareTts re-selects for the answered call. The
+    // neural engine is retried on every new call in case the last was offline.
     _neuralEnabled = true;
 
     await _applyOutputRoute(speaker);
@@ -172,7 +249,9 @@ class CallAudioService {
 
     if (!_inCall || _muted || _lines.isEmpty) return;
 
-    await _startAmbient();
+    // Kick ambience off without blocking the opening line, so speech starts
+    // the instant Answer is tapped with no dead air.
+    unawaited(_startAmbient());
     _resumeFrom(_lineIndex);
   }
 
@@ -338,28 +417,50 @@ class CallAudioService {
     }
   }
 
-  Future<void> _prepareTts() async {
-    if (_ttsReady) return;
+  /// Prepares the on-device engine once and reuses it across the ring → answer
+  /// transition. If ringing already warmed it for the same persona, Answer
+  /// returns immediately (no cold start); otherwise it re-selects the voice.
+  Future<void> _prepareTts() {
+    final matchesPrepared =
+        _preparedLanguage == _language &&
+        _preparedGender == _voiceGender &&
+        _preparedCaller == _callerName;
+    if (_ttsReady && matchesPrepared) return Future<void>.value();
+    return _ttsPrepareFuture ??= _runTtsPrepare();
+  }
+
+  Future<void> _runTtsPrepare() async {
+    final language = _language;
+    final voiceGender = _voiceGender;
+    final callerName = _callerName;
 
     try {
       await _tts.awaitSpeakCompletion(true);
       // Browsers treat 1.0 as normal 1x speed, while Android/iOS TTS use 0.5
-      // as their conversational baseline. 0.95 on Web and 0.52 on Android
-      // keeps the caller sounding like a relaxed phone conversation rather
-      // than the default clipped pace.
-      await _tts.setSpeechRate(kIsWeb ? 0.95 : 0.52);
-      await _tts.setPitch(1.0);
+      // as their conversational baseline. A relaxed natural rate plus a small
+      // gender-based pitch offset keeps the caller conversational, not robotic.
+      final gender = CallerVoiceResolver.resolve(voiceGender, callerName);
+      await _tts.setSpeechRate(kIsWeb ? 0.95 : 0.5);
+      await _tts.setPitch(gender == CallerVoice.female ? 1.06 : 0.97);
       await _tts.setVolume(1.0);
       if (_isIOS) {
         await _tts.setSharedInstance(true);
       }
       await _applyTtsAudioCategory(_speakerOn);
-      await _selectBestVoice();
+      await _selectBestVoice(
+        language: language,
+        voiceGender: voiceGender,
+        callerName: callerName,
+      );
+      _preparedLanguage = language;
+      _preparedGender = voiceGender;
+      _preparedCaller = callerName;
+      _ttsReady = true;
     } catch (e) {
       debugPrint('CallAudioService: TTS setup issue: $e');
+    } finally {
+      _ttsPrepareFuture = null;
     }
-
-    _ttsReady = true;
   }
 
   /// Preferred neural voice names per language/gender. Azure neural voice IDs
@@ -436,12 +537,16 @@ class CallAudioService {
     'premium',
   ];
 
-  Future<void> _selectBestVoice() async {
-    final locale = _language.locale;
-    final prefix = _language == CallScriptLanguage.urdu ? 'ur' : 'en';
-    final gender = CallerVoiceResolver.resolve(_voiceGender, _callerName);
+  Future<void> _selectBestVoice({
+    required CallScriptLanguage language,
+    required String voiceGender,
+    required String callerName,
+  }) async {
+    final locale = language.locale;
+    final prefix = language == CallScriptLanguage.urdu ? 'ur' : 'en';
+    final gender = CallerVoiceResolver.resolve(voiceGender, callerName);
 
-    final preferredNames = _language == CallScriptLanguage.urdu
+    final preferredNames = language == CallScriptLanguage.urdu
         ? (gender == CallerVoice.female ? _urduFemaleVoices : _urduMaleVoices)
         : (gender == CallerVoice.female
               ? _englishFemaleVoices
@@ -536,7 +641,7 @@ class CallAudioService {
       await _tts.setLanguage(
         languageReady
             ? locale
-            : (_language == CallScriptLanguage.urdu ? 'en-US' : locale),
+            : (language == CallScriptLanguage.urdu ? 'en-US' : locale),
       );
     } catch (e) {
       debugPrint('CallAudioService: language fallback issue: $e');
@@ -565,9 +670,9 @@ class CallAudioService {
         onStart: () => onSentenceStarted(index, sentences[index]),
       );
       if (!_isRunActive(runId)) return;
-      final pauseMs =
-          450 + (sentences[index].length * 4).clamp(0, 250).toInt();
-      await Future<void>.delayed(Duration(milliseconds: pauseMs));
+      await Future<void>.delayed(
+        Duration(milliseconds: _pauseMsFor(sentences[index])),
+      );
     }
 
     if (!_isRunActive(runId)) return;
@@ -586,6 +691,11 @@ class CallAudioService {
     return pieces.isEmpty ? [normalized] : pieces;
   }
 
+  /// Natural sentence-to-sentence breathing room: 450–700 ms, scaled by line
+  /// length so short replies don't feel rushed and long ones don't feel clipped.
+  static int _pauseMsFor(String line) =>
+      450 + (line.length * 4).clamp(0, 250).toInt();
+
   void _resumeFrom(int start) {
     if (_disposed || !_inCall || _muted) return;
     final runId = ++_runId;
@@ -598,22 +708,88 @@ class CallAudioService {
 
       _lineIndex = index;
 
+      // The opening sentence was already synthesised while the phone was
+      // ringing, so play those bytes directly instead of re-requesting them.
+      if (index == 0 && await _playPreBufferedOpening(runId)) {
+        if (!_isRunActive(runId)) return;
+        _lineIndex = 1;
+        await Future<void>.delayed(
+          Duration(milliseconds: _pauseMsFor(_lines[index])),
+        );
+        continue;
+      }
+
       await _speakChunk(
         _lines[index],
         onStart: () => _onLineStarted?.call(index, _lines[index]),
       );
       if (!_isRunActive(runId)) return;
       _lineIndex = index + 1;
-      // Natural sentence-to-sentence breathing room: 450-700 ms, scaled by
-      // how long the line was so short replies don't feel rushed and long
-      // ones don't feel clipped.
-      final pauseMs = 450 + (_lines[index].length * 4).clamp(0, 250).toInt();
-      await Future<void>.delayed(Duration(milliseconds: pauseMs));
+      // Natural sentence-to-sentence breathing room: 450–700 ms.
+      await Future<void>.delayed(
+        Duration(milliseconds: _pauseMsFor(_lines[index])),
+      );
     }
 
     if (!_isRunActive(runId)) return;
     _finished = true;
     _onFinished?.call();
+  }
+
+  /// Speaks the ring-time pre-buffered opening sentence.
+  ///
+  /// Prefers the neural MP3 that was synthesised before Answer. If the network
+  /// was too slow or the device is offline, it falls back to the already-warmed
+  /// on-device voice after a tiny grace period, so audio always begins within
+  /// ~150 ms of Answer with zero dead air. Returns `false` only when the buffer
+  /// cannot be used (e.g. the answered persona differs from the ring persona).
+  Future<bool> _playPreBufferedOpening(int runId) async {
+    if (_lines.isEmpty) return false;
+
+    final opening = _speechText(_lines.first);
+    if (opening.isEmpty) return false;
+
+    // Only reuse the buffer when the answered call matches the ring-time
+    // persona, otherwise the wrong voice/language could be spoken.
+    final matches =
+        _preBufferedLines.isNotEmpty &&
+        _speechText(_preBufferedLines.first) == opening &&
+        _preBufferedAudioText == opening &&
+        _preBufferedLanguage == _language &&
+        _preBufferedGender == _voiceGender &&
+        _preBufferedCaller == _callerName;
+    if (!matches) return false;
+
+    // Give an almost-finished synthesis a very short grace period, then use the
+    // warmed device voice rather than leaving the line silent.
+    if (_preBufferedAudio == null && _preBufferFuture != null) {
+      try {
+        await _preBufferFuture!.timeout(const Duration(milliseconds: 120));
+      } catch (_) {
+        // Timed out or failed: fall through to the device voice below.
+      }
+    }
+    if (!_isRunActive(runId)) return false;
+
+    final audio = _preBufferedAudio;
+    _preBufferedAudio = null; // one-shot: release the buffer once consumed
+
+    _onLineStarted?.call(0, _lines.first);
+
+    if (audio != null && audio.isNotEmpty) {
+      if (await _playNeuralAudio(audio)) return true;
+    }
+
+    // Instant pre-warmed opening line fallback (offline / slow network).
+    try {
+      await _tts
+          .speak(opening, focus: true)
+          .timeout(const Duration(seconds: 35));
+      return true;
+    } catch (e) {
+      debugPrint('CallAudioService: pre-warmed opening failed: $e');
+      return false;
+    }
   }
 
   bool _isRunActive(int runId) =>
@@ -664,6 +840,18 @@ class CallAudioService {
 
     markStarted();
     try {
+      // Subtle per-sentence pitch variation keeps the offline voice from
+      // sounding flat while staying inside a natural conversational range.
+      if (!kIsWeb) {
+        final gender = CallerVoiceResolver.resolve(_voiceGender, _callerName);
+        final base = gender == CallerVoice.female ? 1.06 : 0.97;
+        final nudge = ((text.length % 5) - 2) * 0.015; // -0.03 .. +0.03
+        try {
+          await _tts.setPitch(base + nudge);
+        } catch (_) {
+          // Some desktop engines do not support pitch changes.
+        }
+      }
       await _tts.speak(text, focus: true).timeout(timeout);
     } catch (e) {
       debugPrint('CallAudioService: speech interrupted: $e');
