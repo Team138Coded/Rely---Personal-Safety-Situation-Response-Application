@@ -284,6 +284,14 @@ class CheckInService extends ChangeNotifier {
     }
   }
 
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    // Never leave the screen pinned awake if the service is torn down.
+    unawaited(releaseWakeLock());
+    super.dispose();
+  }
+
   /// Confirms that the user is safe and ends the active check-in cleanly.
   Future<void> confirmSafe() async {
     _ticker?.cancel();

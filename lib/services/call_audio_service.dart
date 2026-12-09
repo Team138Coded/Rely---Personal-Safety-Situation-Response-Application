@@ -44,6 +44,18 @@ class CallAudioService {
   String _preBufferedAudioText = '';
   Future<void>? _preBufferFuture;
 
+  /// The neural voice chunk that is currently playing. Kept around so a
+  /// Speaker toggle can rebuild the active AudioTrack with the new
+  /// earpiece/loudspeaker route (Android binds the route when the track is
+  /// created, not when the AudioContext is changed).
+  Uint8List? _activeNeuralBytes;
+  bool _restartingRoute = false;
+
+  // Tracks whether the on-device TTS engine is currently speaking so Speaker
+  // can restart the current line on the newly selected output device.
+  bool _ttsSpeaking = false;
+  int _ttsSpeechId = 0;
+
   /// Synthesizes the caller's opening sentence while the phone is still
   /// ringing (before Answer). Safe to call synchronously from the ring
   /// gesture; the heavy work runs in the background.
@@ -64,9 +76,7 @@ class CallAudioService {
     // Publish the opening text synchronously so even an Answer tap within the
     // first few milliseconds can use the pre-warmed device-voice fallback
     // instead of waiting on the network.
-    _preBufferedAudioText = cleaned.isEmpty
-        ? ''
-        : _speechText(cleaned.first);
+    _preBufferedAudioText = cleaned.isEmpty ? '' : _speechText(cleaned.first);
 
     // Stage the voice params so the on-device engine chooses the right
     // Pakistani voice (Asad for male, Uzma for female) while ringing, letting
@@ -75,6 +85,12 @@ class CallAudioService {
     _voiceGender = voiceGender;
     _callerName = callerName;
     _ttsReady = false;
+
+    // Warm the bundled greeting + ambience files into the audioplayers cache
+    // while the phone rings. On Android/iOS the first AssetSource play copies
+    // the asset to a temp file; doing it during the ringtone means Answer can
+    // play the 0 ms greeting without that filesystem/network delay.
+    unawaited(_prewarmCallAssets());
 
     _preBufferFuture = _runPreBuffer(
       cleaned,
@@ -119,6 +135,22 @@ class CallAudioService {
     // The device voice is only needed as a fallback, so never block the
     // pre-buffer result on it.
     unawaited(prepare);
+  }
+
+  /// Copies the bundled opening greeting and call ambience into the
+  /// audioplayers file cache during the incoming ringtone. This removes the
+  /// first-play asset copy/decode cost from the Answer tap, leaving the
+  /// bundled greeting ready to speak at 0 ms even if network TTS is slow.
+  Future<void> _prewarmCallAssets() async {
+    if (_disposed) return;
+    try {
+      await AudioCache.instance.loadAll(const [
+        _bundledOpeningAsset,
+        'audio/call_ambient.wav',
+      ]);
+    } catch (e) {
+      debugPrint('CallAudioService: asset pre-warm skipped: $e');
+    }
   }
 
   List<String> _lines = const [];
@@ -304,8 +336,13 @@ class CallAudioService {
 
   Future<void> setSpeaker(bool enabled) async {
     if (_disposed) return;
+    if (_speakerOn == enabled) return;
     _speakerOn = enabled;
     await _applyOutputRoute(enabled);
+    // Recreate whatever is currently audible with the new AudioContext so
+    // Android moves the active stream between the earpiece and the bottom
+    // media loudspeaker immediately instead of on the next sentence.
+    await _restartActiveStreams();
   }
 
   /// Stops speech, ambience, ringtone, and restores the normal audio route.
@@ -313,6 +350,10 @@ class CallAudioService {
     _inCall = false;
     _finished = false;
     _runId++;
+    _ttsSpeechId++;
+    _ttsSpeaking = false;
+    _activeNeuralBytes = null;
+    _restartingRoute = false;
     _onLineStarted = null;
     _onFinished = null;
 
@@ -438,6 +479,119 @@ class CallAudioService {
       );
     } catch (_) {
       // iOS-only; Android handles routing through the audio context.
+    }
+  }
+
+  /// Rebuilds the audible streams after an earpiece <-> loudspeaker switch.
+  ///
+  /// Android binds the output device to the AudioTrack when it is created, so
+  /// only changing [AudioContext] is not enough while audio is already
+  /// playing. Stop and replay the active stream with the new context (and
+  /// re-assert the native AudioManager route) to switch immediately.
+  Future<void> _restartActiveStreams() async {
+    if (_disposed || !_inCall) return;
+
+    final context = _voiceContext(_speakerOn);
+
+    // Android 12+ can commit the communication-device change right away.
+    if (_isAndroid) {
+      await AudioRoutingService.instance.setSpeaker(_speakerOn);
+    }
+
+    // 1) Neural voice or the bundled opening greeting on _neuralPlayer.
+    var neuralPlaying = false;
+    var neuralPosition = Duration.zero;
+    try {
+      neuralPlaying = _neuralPlayer.state == PlayerState.playing;
+      if (neuralPlaying) {
+        neuralPosition =
+            await _neuralPlayer.getCurrentPosition() ?? Duration.zero;
+      }
+    } catch (_) {
+      // The player may not have been created yet.
+    }
+
+    if (neuralPlaying) {
+      _restartingRoute = true;
+      try {
+        await _neuralPlayer.stop();
+        await _neuralPlayer.setAudioContext(context);
+        await _neuralPlayer.setVolume(1.0);
+        final bytes = _activeNeuralBytes;
+        if (bytes != null && bytes.isNotEmpty) {
+          await _neuralPlayer.play(
+            BytesSource(bytes, mimeType: 'audio/mpeg'),
+            volume: 1.0,
+            ctx: context,
+            position: neuralPosition,
+          );
+        } else {
+          // The bundled greeting plays from an asset source.
+          await _neuralPlayer.play(
+            AssetSource(_bundledOpeningAsset),
+            volume: 1.0,
+            ctx: context,
+            position: neuralPosition,
+          );
+        }
+      } catch (e) {
+        debugPrint('CallAudioService: voice route restart failed: $e');
+      } finally {
+        _restartingRoute = false;
+      }
+    } else {
+      try {
+        await _neuralPlayer.setAudioContext(context);
+      } catch (_) {
+        // The neural player may not have started yet.
+      }
+    }
+
+    // 2) Looping in-call ambience.
+    var ambientPlaying = false;
+    var ambientPosition = Duration.zero;
+    try {
+      ambientPlaying = _ambientPlayer.state == PlayerState.playing;
+      if (ambientPlaying) {
+        ambientPosition =
+            await _ambientPlayer.getCurrentPosition() ?? Duration.zero;
+      }
+    } catch (_) {
+      // The ambient player may not have started yet.
+    }
+    try {
+      if (ambientPlaying) {
+        await _ambientPlayer.stop();
+        await _ambientPlayer.setAudioContext(context);
+        await _ambientPlayer.play(
+          AssetSource('audio/call_ambient.wav'),
+          volume: _ambientVolume,
+          ctx: context,
+          position: ambientPosition,
+        );
+      } else {
+        await _ambientPlayer.setAudioContext(context);
+      }
+    } catch (e) {
+      debugPrint('CallAudioService: ambience route restart failed: $e');
+    }
+
+    // 3) On-device TTS cannot switch route mid-utterance, so restart the
+    // current line against the newly selected output device.
+    if (_ttsSpeaking && !_muted && !_finished && _lines.isNotEmpty) {
+      final restartIndex = _lineIndex.clamp(0, _lines.length - 1).toInt();
+      _runId++;
+      _ttsSpeechId++;
+      _ttsSpeaking = false;
+      // The opening buffer was already consumed; don't replay the greeting.
+      _preBufferedLines = const [];
+      _preBufferedAudio = null;
+      try {
+        await _tts.stop();
+      } catch (_) {
+        // Ignore engine shutdown races.
+      }
+      _resumeFrom(restartIndex);
     }
   }
 
@@ -641,8 +795,7 @@ class CallAudioService {
       for (final voice in voices) {
         final voiceLocale = (voice['locale'] ?? '').toString().toLowerCase();
         if (!voiceLocale.startsWith(prefix)) continue;
-        final quality =
-            int.tryParse((voice['quality'] ?? '').toString()) ?? 0;
+        final quality = int.tryParse((voice['quality'] ?? '').toString()) ?? 0;
         if (quality > bestQuality) {
           bestQuality = quality;
           chosen = voice;
@@ -826,21 +979,27 @@ class CallAudioService {
     try {
       await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
       await _neuralPlayer.setVolume(1.0);
+      // The bundled greeting is an asset, not neural bytes; clear the byte
+      // reference so a Speaker toggle restarts the asset source.
+      _activeNeuralBytes = null;
       final done = Completer<void>();
       StreamSubscription<void>? completeSub;
       StreamSubscription<PlayerState>? stateSub;
       try {
         completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
-          if (!done.isCompleted) done.complete();
+          if (!done.isCompleted && !_restartingRoute) done.complete();
         });
         stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
-          if (state == PlayerState.stopped && !done.isCompleted) {
+          if (state == PlayerState.stopped &&
+              !done.isCompleted &&
+              !_restartingRoute) {
             done.complete();
           }
         });
         await _neuralPlayer.play(
           AssetSource(_bundledOpeningAsset),
           volume: 1.0,
+          ctx: _voiceContext(_speakerOn),
         );
         await done.future.timeout(const Duration(seconds: 6));
         return true;
@@ -906,6 +1065,8 @@ class CallAudioService {
     }
 
     markStarted();
+    final speechId = ++_ttsSpeechId;
+    _ttsSpeaking = true;
     try {
       // Subtle per-sentence pitch variation keeps the offline voice from
       // sounding flat while staying inside a natural conversational range.
@@ -922,6 +1083,8 @@ class CallAudioService {
       await _tts.speak(text, focus: true).timeout(timeout);
     } catch (e) {
       debugPrint('CallAudioService: speech interrupted: $e');
+    } finally {
+      if (speechId == _ttsSpeechId) _ttsSpeaking = false;
     }
   }
 
@@ -938,12 +1101,17 @@ class CallAudioService {
     final done = Completer<void>();
     StreamSubscription<void>? completeSub;
     StreamSubscription<PlayerState>? stateSub;
+    // Remember the bytes so a Speaker toggle can replay this chunk on the
+    // newly selected output device.
+    _activeNeuralBytes = audio;
     try {
       completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
-        if (!done.isCompleted) done.complete();
+        if (!done.isCompleted && !_restartingRoute) done.complete();
       });
       stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.stopped && !done.isCompleted) {
+        if (state == PlayerState.stopped &&
+            !done.isCompleted &&
+            !_restartingRoute) {
           done.complete();
         }
       });
@@ -951,6 +1119,7 @@ class CallAudioService {
       await _neuralPlayer.play(
         BytesSource(audio, mimeType: 'audio/mpeg'),
         volume: 1.0,
+        ctx: _voiceContext(_speakerOn),
       );
       await done.future.timeout(const Duration(seconds: 30));
       return true;
@@ -993,17 +1162,13 @@ class CallAudioService {
 
   AudioContext _voiceContext(bool speaker) => AudioContext(
     android: AudioContextAndroid(
-      // Only Android can route to the earpiece vs. the loudspeaker.
-      isSpeakerphoneOn: _isAndroid && speaker,
+      // Explicitly move the Android route with the audio context itself:
+      // ON -> bottom media loudspeaker, OFF -> earpiece.
+      isSpeakerphoneOn: speaker,
       audioMode: AndroidAudioMode.inCommunication,
       stayAwake: true,
       contentType: AndroidContentType.speech,
-      // Media usage on speakerphone keeps the loudspeaker stream from being
-      // attenuated/muted by the telephony focus rules; earpiece uses the
-      // voice-communication route so it sounds like a real call.
-      usageType: speaker
-          ? AndroidUsageType.media
-          : AndroidUsageType.voiceCommunication,
+      usageType: AndroidUsageType.voiceCommunication,
       audioFocus: AndroidAudioFocus.gainTransient,
     ),
     iOS: AudioContextIOS(

@@ -11,6 +11,7 @@ import 'package:relyapp/screens/history/history_screen.dart';
 import 'package:relyapp/screens/safe_points/safe_points_tab.dart';
 import 'package:relyapp/screens/settings/duress_lock_screen.dart';
 import 'package:relyapp/screens/settings/settings_screen.dart';
+import 'package:relyapp/screens/uncertainty/custom_situation_screen.dart';
 import 'package:relyapp/screens/uncertainty/fake_response_screen.dart';
 import 'package:relyapp/services/auth_service.dart';
 import 'package:relyapp/services/checkin_notification_service.dart';
@@ -189,48 +190,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _promptCustomSituation() async {
-    final controller = TextEditingController();
-    final submitted = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF161616),
-        title: Text(
-          'Custom Situation',
-          style: GoogleFonts.montserrat(
-            color: Colors.white,
-            fontWeight: FontWeight.w700,
-          ),
+  Future<void> _openCustomSituation() async {
+    if (_generatingResponse) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CustomSituationScreen(
+          format: _selectedFormat,
+          language: _selectedLanguage,
+          voiceGender: _selectedVoice.wire,
         ),
-        content: TextField(
-          controller: controller,
-          style: GoogleFonts.montserrat(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Describe the situation briefly...',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text.trim()),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFF1E00),
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Generate'),
-          ),
-        ],
       ),
     );
-    controller.dispose();
-    if (submitted != null && submitted.isNotEmpty) {
-      await _triggerUncertaintySituation('Custom', customText: submitted);
-    }
   }
 
   Future<void> _logout() async {
@@ -606,7 +576,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         backgroundColor: const Color(0xFF242426),
                         side: const BorderSide(color: Color(0xFFFF1E00)),
                         shape: const StadiumBorder(),
-                        onPressed: _promptCustomSituation,
+                        onPressed: _openCustomSituation,
                       ),
                     ],
                   ),

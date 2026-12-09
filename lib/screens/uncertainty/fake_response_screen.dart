@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_callkit_incoming/entities/entities.dart';
@@ -139,21 +140,30 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     );
 
     if (CallKitService.isSupported) {
-      _callKitEvents = _callKit.events.listen(_handleCallKitEvent);
-      final id = _callKit.createCallId();
-      _callId = id;
+      // On Android the Flutter route we are already showing *is* our custom
+      // stock-style Google Phone / Redmi call screen. Launching CallKit's
+      // full-screen/notification activity on top of it made this UI flash for
+      // a frame before a second call screen covered it. Keep the native
+      // CallKit UI for iOS only and use the in-app screen + ringtone on
+      // Android so Fake Call opens exactly one call screen.
+      final useNativeCallUi = defaultTargetPlatform == TargetPlatform.iOS;
+      if (useNativeCallUi) {
+        _callKitEvents = _callKit.events.listen(_handleCallKitEvent);
+        final id = _callKit.createCallId();
+        _callId = id;
 
-      final result = await _callKit.showIncomingCall(
-        id: id,
-        callerName: widget.response.callerOrSender,
-        handle: _dialableNumber(widget.response.phoneOrSubtitle),
-      );
-      _nativeCallShown = result.shown;
+        final result = await _callKit.showIncomingCall(
+          id: id,
+          callerName: widget.response.callerOrSender,
+          handle: _dialableNumber(widget.response.phoneOrSubtitle),
+        );
+        _nativeCallShown = result.shown;
 
-      if (!result.shown && mounted && !_callAccepted && !_isLeaving) {
-        await _audio.startRinging();
+        if (!result.shown && mounted && !_callAccepted && !_isLeaving) {
+          await _audio.startRinging();
+        }
+        return;
       }
-      return;
     }
 
     await _audio.startRinging();
@@ -843,9 +853,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
         ),
         const SizedBox(height: 6),
         Text(
-          _isConnecting
-              ? 'Connecting…'
-              : _formatCallDuration(_callSeconds),
+          _isConnecting ? 'Connecting…' : _formatCallDuration(_callSeconds),
           style: GoogleFonts.roboto(
             color: _textPrimary.withValues(alpha: 0.9),
             fontSize: 15,
@@ -1047,10 +1055,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
             final trackWidth = constraints.maxWidth;
             const pillHeight = 86.0;
             const handleSize = 68.0;
-            final maxSlide = math.max(
-              0.0,
-              (trackWidth - handleSize) / 2 - 12,
-            );
+            final maxSlide = math.max(0.0, (trackWidth - handleSize) / 2 - 12);
             final clampedOffset = _swipeDragOffset.clamp(-maxSlide, maxSlide);
             final progress = maxSlide > 0
                 ? (clampedOffset / maxSlide).clamp(-1.0, 1.0)
@@ -1123,8 +1128,11 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
                       onTap: () => unawaited(_acceptCall()),
                       onHorizontalDragUpdate: (details) {
                         setState(() {
-                          _swipeDragOffset = (_swipeDragOffset + details.delta.dx)
-                              .clamp(-maxSlide, maxSlide);
+                          _swipeDragOffset =
+                              (_swipeDragOffset + details.delta.dx).clamp(
+                                -maxSlide,
+                                maxSlide,
+                              );
                         });
                       },
                       onHorizontalDragEnd: (_) {
@@ -1849,9 +1857,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
                   ),
                   cursorColor: const Color(0xFFFF1E00),
                   decoration: InputDecoration(
-                    hintText: _smsListening
-                        ? 'Listening…'
-                        : 'Text message',
+                    hintText: _smsListening ? 'Listening…' : 'Text message',
                     hintStyle: GoogleFonts.montserrat(color: Colors.white38),
                     filled: true,
                     fillColor: const Color(0xFF222222),
@@ -1869,9 +1875,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
               ),
               const SizedBox(width: 6),
               IconButton(
-                onPressed: _smsTyping
-                    ? null
-                    : () => unawaited(_toggleSmsMic()),
+                onPressed: _smsTyping ? null : () => unawaited(_toggleSmsMic()),
                 tooltip: _smsListening ? 'Stop listening' : 'Speak message',
                 style: IconButton.styleFrom(
                   backgroundColor: _smsListening
@@ -2234,10 +2238,7 @@ class _DialerBackground extends StatelessWidget {
 }
 
 class _CallerAvatar extends StatelessWidget {
-  const _CallerAvatar({
-    required this.name,
-    required this.size,
-  });
+  const _CallerAvatar({required this.name, required this.size});
 
   final String name;
   final double size;

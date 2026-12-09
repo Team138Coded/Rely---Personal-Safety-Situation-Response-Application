@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/utils/platform_utils.dart' as platform;
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Posts the live Check-In lock-screen notification and the final
 /// high-priority full-screen alert, and routes the "I'm Safe" /
@@ -205,13 +204,9 @@ class CheckInNotificationService {
       } catch (_) {}
     }
 
-    // Explicitly wake and keep the screen on so the large green/red action
-    // buttons are usable over the lock screen.
-    try {
-      await WakelockPlus.enable();
-    } catch (e) {
-      debugPrint('CheckInNotificationService: wakelock enable failed: $e');
-    }
+    // Notification is posted by CheckInService, which owns the wakelock for
+    // this emergency countdown. Keeping one owner avoids the screen being kept
+    // awake after the alert is cancelled or marked safe.
 
     final clock = _formatClock(remainingSeconds);
     final body = isExpired

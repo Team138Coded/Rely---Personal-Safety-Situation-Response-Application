@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -5,19 +7,56 @@ import 'package:relyapp/services/checkin_service.dart';
 import 'package:relyapp/services/emergency_service.dart';
 import 'package:relyapp/utils/whatsapp_utils.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Active Emergency Mode screen shown after SOS dispatch or check-in escalation.
 /// Supports live location sharing, direct emergency calling, and SMS fallback (FR 5, FR 6).
-class EmergencyActiveScreen extends StatelessWidget {
-  const EmergencyActiveScreen({
-    super.key,
-    required this.result,
-  });
+class EmergencyActiveScreen extends StatefulWidget {
+  const EmergencyActiveScreen({super.key, required this.result});
 
   final EmergencyDispatchResult result;
 
   @override
+  State<EmergencyActiveScreen> createState() => _EmergencyActiveScreenState();
+}
+
+class _EmergencyActiveScreenState extends State<EmergencyActiveScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // Active SOS escalation only: keep the screen awake so the emergency
+    // controls stay reachable. Released on "I'm Safe", back, or dispose.
+    unawaited(_setWakelock(true));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_setWakelock(false));
+    super.dispose();
+  }
+
+  Future<void> _setWakelock(bool enabled) async {
+    try {
+      if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (e) {
+      debugPrint('EmergencyActiveScreen: wakelock unavailable: $e');
+    }
+  }
+
+  Future<void> _resolveEmergency() async {
+    // confirmSafe-style teardown also releases the check-in wakelock.
+    CheckInService.instance.acknowledgeEscalation();
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final result = widget.result;
     final emergencyService = EmergencyService();
     final loc = result.location;
 
@@ -290,10 +329,7 @@ class EmergencyActiveScreen extends StatelessWidget {
                     children: [
                       IconButton(
                         tooltip: 'Share on WhatsApp',
-                        icon: const Icon(
-                          Icons.chat,
-                          color: Colors.greenAccent,
-                        ),
+                        icon: const Icon(Icons.chat, color: Colors.greenAccent),
                         onPressed: () => shareOnWhatsApp(phone),
                       ),
                       IconButton(
@@ -320,10 +356,7 @@ class EmergencyActiveScreen extends StatelessWidget {
             width: double.infinity,
             height: 50,
             child: OutlinedButton.icon(
-              onPressed: () {
-                CheckInService.instance.acknowledgeEscalation();
-                Navigator.of(context).pop();
-              },
+              onPressed: _resolveEmergency,
               icon: const Icon(Icons.verified_user),
               label: Text(
                 'I AM SAFE — RESOLVE EMERGENCY',
