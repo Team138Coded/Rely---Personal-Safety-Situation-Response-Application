@@ -6,6 +6,7 @@ import 'package:relyapp/screens/home/home.dart';
 import 'package:relyapp/screens/splash/splash.dart';
 import 'package:relyapp/services/checkin_notification_service.dart';
 import 'package:relyapp/services/checkin_service.dart';
+import 'package:relyapp/services/fake_event_notification_service.dart';
 import 'package:relyapp/utils/app_messenger.dart';
 import 'package:relyapp/utils/env_utils.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -65,6 +66,7 @@ Future<void> main() async {
   );
 
   await CheckInNotificationService.instance.initialize();
+  await FakeEventNotificationService.instance.initialize();
   await CheckInService.instance.restoreActiveTimer();
   await CheckInNotificationService.instance.handleLaunchDetails();
   runApp(const RelyApp());

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:relyapp/services/history_service.dart';
 import 'package:relyapp/utils/env_utils.dart';
@@ -54,7 +55,6 @@ class CallerVoiceResolver {
     'chacha',
     'nana',
     'dada',
-    'ali',
     'ahmed',
     'hassan',
     'usman',
@@ -173,7 +173,7 @@ class FallbackResponses {
       headline: 'Someone is at the gate',
     ),
     'custom': _CallerProfile(
-      name: 'Ali (Roommate)',
+      name: 'Home',
       phone: 'Mobile • +92 345 7729013',
       headline: 'Need you back home',
     ),
@@ -181,27 +181,27 @@ class FallbackResponses {
 
   static const Map<String, List<String>> _englishCallScripts = {
     'meeting': [
-      'Hey beta, it\'s Ammi. Where are you? Can you talk for a minute?',
+      'Hey beta, it\'s {name}. Where are you? Can you talk for a minute?',
       'The gate lock is stuck and the keys are inside.',
       'Come home quickly, I\'m waiting at the gate.',
     ],
     'unwanted conversation': [
-      'Bhai, I\'m outside your building. Kahan ho tum?',
+      '{name} here. I\'m outside your building. Kahan ho tum?',
       'Ten minutes ho gaye, the guard is asking me to move the car.',
       'Come down now, I can\'t park here much longer.',
     ],
     'family gathering': [
-      'Beta, Abu here. Everyone is waiting outside the hall.',
+      'Beta, {name} here. Everyone is waiting outside the hall.',
       'The family has arrived and everyone is asking where you are.',
       'Come out quickly, otherwise we\'ll start without you.',
     ],
     'unwanted visitor': [
-      'Hello, it\'s from home. There\'s a delivery rider at the main gate.',
+      'Hello, it\'s {name}. There\'s a delivery rider at the main gate.',
       'He says the parcel needs your signature in person.',
       'Come down and collect it, I\'m not opening the gate.',
     ],
     'custom': [
-      'Hey, it\'s Ali. Something came up at the apartment.',
+      'Hey, it\'s {name}. Something came up at the apartment.',
       'The water pipe is leaking and I need a hand right now.',
       'Can you head back soon? I\'m trying to stop the water.',
     ],
@@ -209,27 +209,27 @@ class FallbackResponses {
 
   static const Map<String, List<String>> _urduCallScripts = {
     'meeting': [
-      'ہیلو بیٹا؟ کدھر ہو تم؟ ذرا جلدی گھر آ جاؤ۔',
+      'ہیلو بیٹا؟ یہ {name} ہوں۔ کدھر ہو تم؟ ذرا جلدی گھر آ جاؤ۔',
       'گیٹ کا تالا پھنس گیا ہے، چابیاں اندر رہ گئی ہیں۔',
-      'جلدی آ جاؤ بیٹا، میں گیٹ پر کھڑی ہوں۔',
+      'جلدی آ جاؤ بیٹا، میں گیٹ پر ہوں۔',
     ],
     'unwanted conversation': [
-      'بھائی، میں تمہاری بلڈنگ کے باہر کھڑا ہوں۔ تم کہاں ہو؟',
+      'یہ {name} ہوں، میں تمہاری بلڈنگ کے باہر ہوں۔ تم کہاں ہو؟',
       'دس منٹ ہو گئے، گارڈ گاڑی ہٹانے کو کہہ رہا ہے۔',
       'ابھی نیچے آ جاؤ، زیادہ دیر نہیں رک سکتا۔',
     ],
     'family gathering': [
-      'ابو بول رہے ہیں بیٹا۔ سب ہال کے باہر تمہارا انتظار کر رہے ہیں۔',
+      'بیٹا، یہ {name} ہوں۔ سب ہال کے باہر تمہارا انتظار کر رہے ہیں۔',
       'فیملی آ گئی ہے، سب پوچھ رہے ہیں تم کہاں ہو۔',
       'جلدی باہر آ جاؤ، ورنہ ہم شروع کر دیں گے۔',
     ],
     'unwanted visitor': [
-      'ہیلو، گھر سے بات ہو رہی ہے۔ مین گیٹ پر ایک ڈیلیوری رائیڈر ہے۔',
+      'ہیلو، یہ {name} ہوں۔ مین گیٹ پر ایک ڈیلیوری رائیڈر ہے۔',
       'کہہ رہا ہے پارسل پر خود دستخط چاہیے۔',
       'نیچے آ کر پارسل لے لو، گیٹ بند ہے۔',
     ],
     'custom': [
-      'ہیلو، علی بول رہا ہوں۔ اپارٹمنٹ میں ذرا مسئلہ ہو گیا ہے۔',
+      'ہیلو، یہ {name} ہوں۔ اپارٹمنٹ میں ذرا مسئلہ ہو گیا ہے۔',
       'پانی کی پائپ لیک ہو رہی ہے، جلد آؤ۔',
       'واپس آنے میں کتنی دیر لگے گی؟',
     ],
@@ -258,7 +258,10 @@ class FallbackResponses {
         final scripts = language == CallScriptLanguage.urdu
             ? _urduCallScripts
             : _englishCallScripts;
-        final lines = List<String>.from(scripts[safeKey] ?? scripts['custom']!);
+        final lines = _personalize(
+          List<String>.from(scripts[safeKey] ?? scripts['custom']!),
+          resolvedName,
+        );
         if (context.isNotEmpty) {
           lines.add(
             language == CallScriptLanguage.urdu
@@ -328,6 +331,17 @@ class FallbackResponses {
         );
     }
   }
+  /// Substitutes the selected caller's real name into a script template.
+  ///
+  /// Every bundled script uses `{name}` instead of a fixed person, so an
+  /// "Ammi" caller can never speak a different caller's line.
+  static List<String> _personalize(List<String> lines, String resolvedName) {
+    final name = resolvedName.trim();
+    return lines
+        .map((line) => line.replaceAll('{name}', name).trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+  }
 }
 
 /// Generates realistic Uncertainty Mode exit responses via Gemini API,
@@ -340,14 +354,12 @@ class ResponseService {
   final http.Client _httpClient;
   final HistoryService _historyService;
 
-  /// Gemini models tried in order. `gemini-2.0-flash` was retired, so a
-  /// request against only that model returns 404 and silently leaves every
-  /// conversation on the same local fallback line. Trying the current models
-  /// in order keeps the live conversation working even when one alias is
-  /// unavailable for a project.
+  /// Gemini models tried in order: the live model first, then the stable
+  /// fallback used when the primary returns 404 (retired alias) or 429
+  /// (quota/rate limit). Every non-200 response logs its exact HTTP status to
+  /// the debug console so key/quota problems are never silent.
   static const List<String> _geminiModels = [
     'gemini-2.5-flash',
-    'gemini-flash-latest',
     'gemini-2.0-flash',
   ];
 
@@ -421,7 +433,6 @@ class ResponseService {
       return _contextualFallback(
         scenario: scenario,
         history: history,
-        isSms: false,
       );
     }
 
@@ -447,6 +458,7 @@ $opening
 
 Rules:
 - Always reply directly to what the USER just said, as $persona.
+- Always identify yourself as $persona if a name is used; never say another name.
 - 1 or 2 very short spoken sentences, like a real phone call.
 - Natural fillers are welcome ("hmm", "acha", "yaar", "bas", "theek hai").
 - Never narrate, never use quotation marks, emojis, or stage directions.
@@ -464,27 +476,153 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
       userMessage: transcript,
       maxOutputTokens: 160,
     );
-    if (reply != null && reply.isNotEmpty) return reply;
+    if (reply != null && reply.isNotEmpty) {
+      return _enforcePersonaName(reply, persona);
+    }
 
     return _contextualFallback(
       scenario: scenario,
       history: history,
-      isSms: false,
     );
   }
 
+  /// Context-aware local reply used whenever Gemini is unavailable (offline,
+  /// missing key, quota/429, or a safety-filtered prompt). It reads the newest
+  /// user turn so the caller still answers the actual question, in the selected
+  /// persona's voice, instead of replaying a static line.
   String _contextualFallback({
     required UncertaintyResponse scenario,
     required List<Map<String, String>> history,
-    required bool isSms,
   }) {
-    final userTurns = history.where((entry) => entry['role'] == 'user').length;
+    final persona = scenario.activePersona;
+    final isUrdu = scenario.language == CallScriptLanguage.urdu;
+    final gender = CallerVoiceResolver.resolve(
+      scenario.voiceGender,
+      persona,
+    );
+    final isFemale = gender == CallerVoice.female;
+
+    // The newest thing the user said drives the reply.
+    var latest = '';
+    for (final entry in history.reversed) {
+      if (entry['role'] == 'user') {
+        latest = (entry['text'] ?? '').toLowerCase().trim();
+        break;
+      }
+    }
+
+    bool said(String needle) {
+      final lower = needle.toLowerCase().trim();
+      if (lower.isEmpty) return false;
+      final isSingleAsciiWord = RegExp(r'^[a-z]+$').hasMatch(lower);
+      if (isSingleAsciiWord) {
+        final pattern = RegExp('(?<![a-z])${RegExp.escape(lower)}(?![a-z])');
+        return pattern.hasMatch(latest);
+      }
+      return latest.contains(lower);
+    }
+
+    // "Where are you?" → give a concrete, believable location.
+    if (said('where') ||
+        said('kahan') ||
+        said('kidhar') ||
+        said('kaha') ||
+        said('location') ||
+        said('gate') ||
+        said('کہاں') ||
+        said('کدھر')) {
+      const englishFemale =
+          'Main gate ke bahar khari hoon, white car ke paas. Jaldi aa jao.';
+      const englishMale =
+          'Main gate ke bahar khara hoon, white car ke paas. Jaldi aa jao.';
+      const urduFemale =
+          'میں مین گیٹ کے باہر کھڑی ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔';
+      const urduMale =
+          'میں مین گیٹ کے باہر کھڑا ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔';
+      return isUrdu
+          ? (isFemale ? urduFemale : urduMale)
+          : (isFemale ? englishFemale : englishMale);
+    }
+
+    // "I can't come right now." → reassure but keep the reason urgent.
+    if (said("can't come") ||
+        said('cannot come') ||
+        said('cant come') ||
+        said('not now') ||
+        said('busy') ||
+        said('later') ||
+        said('abhi nahi') ||
+        said('nahi aa') ||
+        said('نہیں آ') ||
+        said('مصروف') ||
+        said('ابھی نہیں')) {
+      return isUrdu
+          ? 'ٹھیک ہے، بس 2 منٹ کے لیے باہر آ جاؤ، ضروری بات ہے۔'
+          : 'Theek hai, bas 2 minute ke liye bahar aa jao, zaroori baat hai.';
+    }
+
+    // "I'm coming." → acknowledge and keep the urgency.
+    if (said('coming') ||
+        said('on my way') ||
+        said('aa rah') ||
+        said('a raha') ||
+        said('a rahi') ||
+        said('آ رہا') ||
+        said('آ رہی') ||
+        said('پہنچ')) {
+      return isUrdu
+          ? 'ٹھیک ہے، میں یہیں ہوں۔ جلدی آ جاؤ۔'
+          : 'Theek hai, main yahin hoon. Jaldi aa jao.';
+    }
+
+    // "Who is this?" → identify as the selected persona.
+    if (said('who is') ||
+        said('who are') ||
+        said('kaun') ||
+        said('kon') ||
+        said('کون')) {
+      return isUrdu
+          ? 'میں $persona ہوں، جلدی بات کرو۔'
+          : 'Main $persona hoon, jaldi baat karo.';
+    }
+
+    // "Why? / What happened?" → give a consistent reason.
+    if (said('why') ||
+        said('what happen') ||
+        said('what happened') ||
+        said('kya hua') ||
+        said('kyun') ||
+        said('kyu') ||
+        said('کیوں') ||
+        said('کیا ہوا')) {
+      if (isUrdu) {
+        return 'بس ایک ضروری کام آ گیا ہے، جلدی آ جاؤ۔';
+      }
+      final reason = scenario.headline.trim().isEmpty
+          ? 'ek zaroori kaam aa gaya hai'
+          : scenario.headline.trim();
+      return 'Bas $reason. Jaldi aa jao.';
+    }
+
+    // Short acknowledgements.
+    if (said('okay') ||
+        said('ok') ||
+        said('theek') ||
+        said('thik') ||
+        said('fine') ||
+        said('ٹھیک') ||
+        said('اچھا')) {
+      return isUrdu ? 'ہاں بیٹا، جلدی آ جاؤ۔' : 'Haan beta, jaldi aa jao.';
+    }
+
+    // No keyword matched: advance through the scenario script without
+    // repeating the line the caller just said.
     final lines = scenario.scriptLines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
         .toList();
-
     if (lines.isNotEmpty) {
+      final userTurns = history.where((entry) => entry['role'] == 'user').length;
       final index = (userTurns - 1).clamp(0, lines.length - 1).toInt();
       final candidate = lines[index];
       String? previous;
@@ -496,16 +634,13 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
       }
       if (candidate != previous) return candidate;
       if (lines.length > 1) return lines[(index + 1) % lines.length];
+      return candidate;
     }
 
-    if (scenario.language == CallScriptLanguage.urdu) {
-      return isSms
-          ? 'ٹھیک ہے، میں انتظار کر رہا ہوں۔ جلدی آ جاؤ۔'
-          : 'ہاں بیٹا، سن رہا ہوں۔ تم بتاؤ، کہاں ہو؟';
+    if (isUrdu) {
+      return 'ہاں بیٹا، سن رہا ہوں۔ تم بتاؤ، کہاں ہو؟';
     }
-    return isSms
-        ? 'Theek hai, main wait kar raha hoon. Jaldi ajao.'
-        : 'Haan beta, sun raha hoon. Tum batao, kahan ho?';
+    return 'Haan beta, sun raha hoon. Tum batao, kahan ho?';
   }
 
   /// Sends a real multi-turn conversation to Gemini.
@@ -549,16 +684,27 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
             )
             .timeout(const Duration(seconds: 12));
 
-        if (response.statusCode != 200) {
-          // Retired/misnamed models return 404; try the next model instead of
-          // silently dropping to the fixed fallback line.
+        if (response.statusCode == 404 || response.statusCode == 429) {
+          // Retired alias (404) or quota/rate limit (429): fall through to the
+          // next model, and always log the exact status code.
+          debugPrint(
+            'ResponseService: $model replied HTTP ${response.statusCode}; '
+            'trying the next model.',
+          );
           continue;
+        }
+        if (response.statusCode != 200) {
+          debugPrint(
+            'ResponseService: $model replied HTTP ${response.statusCode}.',
+          );
+          break;
         }
 
         final parsed = _parseReplyText(_extractGeminiText(response.body));
         if (parsed != null && parsed.isNotEmpty) return parsed;
-      } catch (_) {
+      } catch (e) {
         // Network error or malformed response: try the next model.
+        debugPrint('ResponseService: $model request failed: $e');
       }
     }
     return null;
@@ -655,19 +801,20 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     required UncertaintyResponse scenario,
     required String userMessage,
     required List<Map<String, String>> history,
+    String contactName = '',
   }) async {
     final message = userMessage.trim();
     if (message.isEmpty) return null;
 
+    // Prompt-injection attempts are never sent to Gemini. Still answer with a
+    // safe in-character fallback so the chat never shows a dead connection.
     if (AppValidators.containsPromptInjection(message)) {
-      return _contextualFallback(
-        scenario: scenario,
-        history: history,
-        isSms: true,
-      );
+      return _contextualFallback(scenario: scenario, history: history);
     }
 
-    final persona = scenario.activePersona;
+    final persona = contactName.trim().isNotEmpty
+        ? contactName.trim()
+        : scenario.activePersona;
     final languageLabel = scenario.language == CallScriptLanguage.urdu
         ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
         : 'casual Pakistani English with Roman Urdu words allowed';
@@ -679,6 +826,7 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     final systemInstruction =
         '''
 You are $persona, the sender in a realistic 1-on-1 SMS conversation for a personal safety app.
+Selected contact name: $persona
 Sender persona: $persona
 Situation / reason: ${scenario.situation}
 ${scenario.headline}
@@ -689,6 +837,7 @@ $opening
 
 Rules:
 - Always reply directly to my newest message, as $persona.
+- Always identify yourself as $persona if a name is used; never say another name.
 - 1 or 2 short casual text messages.
 - Match the persona and keep the safety excuse consistent.
 - Everyday texting tone, no quotation marks, no emojis, no narration.
@@ -705,13 +854,22 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
       userMessage: message,
       maxOutputTokens: 160,
     );
-    if (reply != null && reply.isNotEmpty) return reply;
+    final safeReply = (reply ?? '').trim();
+    if (safeReply.isEmpty) {
+      // Offline, missing key, quota hit, or an empty Gemini candidate: keep the
+      // 1-on-1 conversation alive with a context-aware local reply.
+      return _contextualFallback(scenario: scenario, history: history);
+    }
+    return _enforcePersonaName(safeReply, persona);
+  }
 
-    return _contextualFallback(
-      scenario: scenario,
-      history: history,
-      isSms: true,
-    );
+  /// Exposes the context-aware local reply so screens can keep a conversation
+  /// alive even if a network reply unexpectedly comes back empty.
+  String localFallbackReply({
+    required UncertaintyResponse scenario,
+    required List<Map<String, String>> history,
+  }) {
+    return _contextualFallback(scenario: scenario, history: history);
   }
 
   Future<UncertaintyResponse?> _fetchFromGemini({
@@ -740,6 +898,14 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
       CallerVoice.female => 'The caller is female — use a female persona/name.',
       CallerVoice.auto => 'Choose a persona whose gender is obvious from the name (Ammi = female, Abu = male).',
     };
+
+    final personaGender = CallerVoiceResolver.resolve(
+      voiceGender,
+      selectedPersona,
+    );
+    final personaGenderLabel = personaGender == CallerVoice.female
+        ? 'female'
+        : 'male';
 
     final formatInstructions = switch (format) {
       UncertaintyFormat.call =>
@@ -774,8 +940,16 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
   Avoid formal phrases like "Please kindly proceed" or long monologues.''';
 
     final personaInstruction = selectedPersona.isNotEmpty
-        ? 'The caller/sender persona must be "$selectedPersona". Use exactly this name.'
-        : 'Use a realistic close-contact identity such as Ammi, Bhai, Abu, Aapi, Home, Khala, Ali, or Office.';
+        ? 'The caller/sender persona must be "$selectedPersona" '
+              '($personaGenderLabel). Use exactly this name in every line '
+              'and never substitute another name.'
+        : 'Use a realistic close-contact identity such as Ammi, Abu, Bhai, '
+              'Aapi, Home, Khala, or Office.';
+
+    final nameRule = selectedPersona.isNotEmpty
+        ? 'Whenever a name is spoken or signed, it must be exactly '
+              '"$selectedPersona" — never another name.'
+        : 'Pick one realistic name and keep it identical across every line.';
 
     final prompt =
         '''
@@ -787,6 +961,7 @@ Optional user context: ${customText.isEmpty ? 'None' : customText}
 
 Requirements:
 - $personaInstruction
+- $nameRule
 - $voiceHint
 - Keep every line short, spoken, and safe for text-to-speech.
 $urduStyleRule
@@ -831,11 +1006,24 @@ Respond ONLY with valid JSON matching this exact schema:
             )
             .timeout(const Duration(seconds: 12));
 
-        if (response.statusCode != 200) continue;
+        if (response.statusCode == 404 || response.statusCode == 429) {
+          debugPrint(
+            'ResponseService: $model replied HTTP ${response.statusCode}; '
+            'trying the next model.',
+          );
+          continue;
+        }
+        if (response.statusCode != 200) {
+          debugPrint(
+            'ResponseService: $model replied HTTP ${response.statusCode}.',
+          );
+          break;
+        }
         rawText = _extractGeminiText(response.body);
         if (rawText.trim().isNotEmpty) break;
-      } catch (_) {
+      } catch (e) {
         // Try the next model.
+        debugPrint('ResponseService: $model request failed: $e');
       }
     }
 
@@ -855,6 +1043,7 @@ Respond ONLY with valid JSON matching this exact schema:
         ? linesRaw
               .map((e) => _cleanScriptLine(e.toString()))
               .where((s) => s.isNotEmpty)
+              .map((line) => _enforcePersonaName(line, selectedPersona))
               .toList()
         : <String>[];
     if (lines.isEmpty) return null;
@@ -901,6 +1090,25 @@ Respond ONLY with valid JSON matching this exact schema:
     line = line.replaceAll(RegExp(r'''^[\s"“”‘’'`]+'''), '');
     line = line.replaceAll(RegExp(r'''[\s"“”‘’'`]+$'''), '');
     return line.trim();
+  }
+
+  /// Last line of defence against a model slipping in another caller name.
+  /// Only replaces well-known persona labels, leaving ordinary text intact.
+  static String _enforcePersonaName(String text, String persona) {
+    final name = persona.trim();
+    if (name.isEmpty || text.trim().isEmpty) return text;
+    var result = text;
+    for (final other in const ['Ammi', 'Abu', 'Bhai', 'Aapi', 'Khala']) {
+      if (other.toLowerCase() == name.toLowerCase()) continue;
+      result = result.replaceAll(
+        RegExp(
+          '(?<![A-Za-z])${RegExp.escape(other)}(?![A-Za-z])',
+          caseSensitive: false,
+        ),
+        name,
+      );
+    }
+    return result;
   }
 
   static String _normalizeCallNumber(String raw) {

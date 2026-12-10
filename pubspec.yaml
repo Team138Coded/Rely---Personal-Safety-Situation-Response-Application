@@ -117,7 +117,6 @@ flutter:
   # see https://flutter.dev/to/font-from-package
 
   assets:
-    - .env
     - assets/vectors/
     - assets/lottie/
     - assets/audio/

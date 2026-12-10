@@ -8,6 +8,8 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,7 +17,9 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.relyapp/audio_routing"
     private val soundChannelName = "com.example.relyapp/system_sounds"
+    private val screenWakeChannelName = "com.example.relyapp/screen_wake"
     private var activeSystemSound: Ringtone? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -92,6 +96,83 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, screenWakeChannelName).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "wake" -> {
+                    try {
+                        wakeScreenForEvent()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("ERROR", e.message, null)
+                    }
+                }
+                "release" -> {
+                    try {
+                        releaseScreenWake()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("ERROR", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /// Wakes a locked/off display and lets this activity draw over the keyguard
+    /// so a scheduled fake call/message/reminder is visible without unlocking.
+    private fun wakeScreenForEvent() {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            } else {
+                @Suppress("DEPRECATION")
+                window.addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                        WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                )
+            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (powerManager != null) {
+                if (screenWakeLock == null) {
+                    @Suppress("DEPRECATION")
+                    screenWakeLock = powerManager.newWakeLock(
+                        PowerManager.FULL_WAKE_LOCK or
+                            PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                            PowerManager.ON_AFTER_RELEASE,
+                        "rely:fake_event"
+                    ).also { it.setReferenceCounted(false) }
+                }
+                if (screenWakeLock?.isHeld != true) {
+                    screenWakeLock?.acquire(10 * 60 * 1000L)
+                }
+            }
+        }
+    }
+
+    private fun releaseScreenWake() {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(false)
+                setTurnScreenOn(false)
+            }
+            @Suppress("DEPRECATION")
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+            )
+        }
+        if (screenWakeLock?.isHeld == true) {
+            screenWakeLock?.release()
+        }
+        screenWakeLock = null
     }
 
     /// Plays the device's real system ringtone through RingtoneManager so the
@@ -145,6 +226,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         stopSystemSound()
+        releaseScreenWake()
         super.onDestroy()
     }
 }

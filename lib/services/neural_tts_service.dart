@@ -41,6 +41,11 @@ class NeuralTtsService {
   static const String _englishMaleVoice = 'en-US-AndrewNeural';
   static const String _englishFemaleVoice = 'en-US-AvaNeural';
 
+  /// Recently synthesised lines stay in memory so a timer-triggered call can
+  /// start its pre-warmed greeting without another network round-trip.
+  static const int _cacheLimit = 24;
+  final Map<String, Uint8List> _audioCache = <String, Uint8List>{};
+
   /// Synthesizes [text] into MP3 bytes using a natural neural voice.
   Future<Uint8List?> synthesize({
     required String text,
@@ -52,6 +57,10 @@ class NeuralTtsService {
     if (clean.isEmpty) return null;
 
     final gender = CallerVoiceResolver.resolve(voiceGender, callerName);
+    final cacheKey = '${language.name}|${gender.name}|$clean';
+    final cached = _audioCache[cacheKey];
+    if (cached != null && cached.isNotEmpty) return cached;
+
     final voiceName = _voiceNameFor(language, gender);
     final ssml = _buildSsml(
       voiceName: voiceName,
@@ -61,9 +70,23 @@ class NeuralTtsService {
     );
 
     final edgeAudio = await _synthesizeEdge(ssml);
-    if (edgeAudio != null && edgeAudio.isNotEmpty) return edgeAudio;
+    if (edgeAudio != null && edgeAudio.isNotEmpty) {
+      _remember(cacheKey, edgeAudio);
+      return edgeAudio;
+    }
 
-    return _synthesizeGoogle(clean, language);
+    final googleAudio = await _synthesizeGoogle(clean, language);
+    if (googleAudio != null && googleAudio.isNotEmpty) {
+      _remember(cacheKey, googleAudio);
+    }
+    return googleAudio;
+  }
+
+  void _remember(String key, Uint8List audio) {
+    if (_audioCache.length >= _cacheLimit) {
+      _audioCache.remove(_audioCache.keys.first);
+    }
+    _audioCache[key] = audio;
   }
 
   static String _voiceNameFor(

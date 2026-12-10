@@ -6,15 +6,19 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_callkit_incoming/entities/entities.dart';
+import 'package:flutter_show_when_locked/flutter_show_when_locked.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:relyapp/services/call_audio_service.dart';
 import 'package:relyapp/services/call_kit_service.dart';
+import 'package:relyapp/services/fake_event_notification_service.dart';
 import 'package:relyapp/services/response_service.dart';
+import 'package:relyapp/services/screen_wake_service.dart';
 import 'package:relyapp/services/system_sound_service.dart';
 import 'package:relyapp/utils/fake_event_delay.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Displays an Uncertainty Mode generated response in a realistic format:
 /// Incoming Call (native dialer + in-call audio), Message, or Reminder.
@@ -35,7 +39,7 @@ class FakeResponseScreen extends StatefulWidget {
 }
 
 class _FakeResponseScreenState extends State<FakeResponseScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // Authentic Google Phone / Redmi 13 warm dark charcoal palette
   static const _callBackground = Color(0xFF1C1917);
   static const _callBackgroundTop = Color(0xFF231F1D);
@@ -99,14 +103,27 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   Timer? _reminderSnoozeTimer;
   bool _reminderSnoozed = false;
   DateTime _reminderTime = DateTime.now();
+  DateTime? _delayTarget;
+  bool _lockScreenEngaged = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     );
+
+    // Start the opening-line Gemini/TTS work as soon as a delay is chosen, not
+    // at 00:00. The greeting is then already in the neural audio cache and the
+    // call starts speaking the instant the timer fires or Answer is tapped.
+    if (widget.response.format == UncertaintyFormat.call) {
+      unawaited(_prepareScheduledGreeting());
+    }
+    if (widget.delay > Duration.zero) {
+      unawaited(FakeEventNotificationService.instance.initialize());
+    }
 
     if (widget.delay > Duration.zero) {
       _delayRemaining = widget.delay;
@@ -116,10 +133,32 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     }
   }
 
+  Future<void> _prepareScheduledGreeting() async {
+    if (widget.response.format != UncertaintyFormat.call) return;
+    await _audio.preBufferFirstLine(
+      widget.response.scriptLines,
+      widget.response.language,
+      voiceGender: widget.response.voiceGender,
+      callerName: widget.response.activePersona,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _eventActivated) return;
+    final target = _delayTarget;
+    if (target != null && !DateTime.now().isBefore(target)) {
+      _delayTimer?.cancel();
+      _delayTimer = null;
+      _activateEvent();
+    }
+  }
+
   /// Starts the countdown selected on the Uncertainty screen so the user can
   /// lock or pocket the phone before the fake event appears.
   void _scheduleEvent() {
     final target = DateTime.now().add(widget.delay);
+    _delayTarget = target;
     _delayTimer?.cancel();
     _delayTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
@@ -139,6 +178,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   void _activateEvent() {
     if (_eventActivated) return;
     _eventActivated = true;
+
+    if (widget.delay > Duration.zero) {
+      unawaited(_presentTriggeredEventOverLockScreen());
+    }
 
     if (widget.response.format == UncertaintyFormat.call) {
       _pulseController.repeat(reverse: true);
@@ -170,6 +213,79 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       unawaited(_startReminderAlert());
     }
     if (mounted) setState(() {});
+  }
+
+  /// Presents a 00:00 event over the lock screen without an unlock step.
+  ///
+  /// A high-priority full-screen notification is what brings the activity to
+  /// the front on modern Android; the native screen-wake bridge turns the
+  /// display on, and WakelockPlus keeps it awake while the call/message/
+  /// reminder is on screen.
+  Future<void> _presentTriggeredEventOverLockScreen() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+
+    _lockScreenEngaged = true;
+    try {
+      await WakelockPlus.enable();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: wakelock unavailable: $e');
+    }
+    try {
+      await FlutterShowWhenLocked().show();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: show-when-locked unavailable: $e');
+    }
+    try {
+      await ScreenWakeService.instance.wake();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: screen wake unavailable: $e');
+    }
+
+    final response = widget.response;
+    final body = switch (response.format) {
+      UncertaintyFormat.call =>
+        response.scriptLines.isNotEmpty
+            ? response.scriptLines.first
+            : response.headline,
+      UncertaintyFormat.message =>
+        response.scriptLines.isNotEmpty
+            ? response.scriptLines.last
+            : response.headline,
+      UncertaintyFormat.reminder =>
+        response.scriptLines.isNotEmpty
+            ? response.scriptLines.first
+            : response.headline,
+    };
+
+    await FakeEventNotificationService.instance.showTriggeredEvent(
+      format: response.format,
+      callerName: response.format == UncertaintyFormat.reminder
+          ? response.headline
+          : response.activePersona,
+      body: body,
+    );
+  }
+
+  Future<void> _releaseLockScreen() async {
+    if (!_lockScreenEngaged) return;
+    _lockScreenEngaged = false;
+
+    await FakeEventNotificationService.instance.cancel(widget.response.format);
+    try {
+      await ScreenWakeService.instance.release();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: screen wake release failed: $e');
+    }
+    try {
+      await FlutterShowWhenLocked().hide();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: hide-when-locked failed: $e');
+    }
+    try {
+      await WakelockPlus.disable();
+    } catch (e) {
+      debugPrint('FakeResponseScreen: wakelock disable failed: $e');
+    }
   }
 
   /// Plays the device's real SMS notification tone and drops a realistic
@@ -209,6 +325,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   void _snoozeReminder() {
     unawaited(_stopReminderAlert());
+    unawaited(_releaseLockScreen());
     setState(() => _reminderSnoozed = true);
     _reminderSnoozeTimer = Timer(const Duration(minutes: 5), () {
       if (mounted) unawaited(_startReminderAlert());
@@ -217,6 +334,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   void _dismissReminder() {
     unawaited(_stopReminderAlert());
+    unawaited(_releaseLockScreen());
     if (!mounted) return;
     Navigator.of(context).pop();
   }
@@ -224,12 +342,14 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   void _cancelScheduledEvent() {
     _delayTimer?.cancel();
     _delayTimer = null;
+    unawaited(_releaseLockScreen());
     if (!mounted) return;
     Navigator.of(context).pop();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _callTimer?.cancel();
     _listenTimeout?.cancel();
     _smsListenTimeout?.cancel();
@@ -250,6 +370,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       unawaited(_speech.stop());
     }
 
+    unawaited(_releaseLockScreen());
+
     final id = _callId;
     if (id != null && !_isLeaving) {
       unawaited(_callKit.endCall(id));
@@ -269,7 +391,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
         widget.response.scriptLines,
         widget.response.language,
         voiceGender: widget.response.voiceGender,
-        callerName: widget.response.callerOrSender,
+        callerName: widget.response.activePersona,
       ),
     );
 
@@ -387,7 +509,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       speaker: _isSpeaker,
       muted: _isMuted,
       voiceGender: widget.response.voiceGender,
-      callerName: widget.response.callerOrSender,
+      callerName: widget.response.activePersona,
       onLineStarted: (index, _) {
         if (!mounted) return;
         setState(() => _activeLine = index);
@@ -744,6 +866,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     }
 
     await _audio.stop();
+    await _releaseLockScreen();
 
     final id = _callId;
     if (id != null) {
@@ -791,6 +914,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
   void _endOrDismiss() {
     _callTimer?.cancel();
+    unawaited(_releaseLockScreen());
     Navigator.of(context).pop();
   }
 
@@ -2362,7 +2486,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     );
 
     if (result.finalResult) {
-      unawaited(_stopSmsListening());
+      unawaited(_stopSmsListening().then((_) => _sendSmsMessage()));
     }
   }
 
@@ -2405,13 +2529,18 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       scenario: widget.response,
       userMessage: text,
       history: history,
+      contactName: widget.response.activePersona,
     );
 
     if (!mounted) return;
-    final safeReply = (reply ?? '').trim();
+    var safeReply = (reply ?? '').trim();
     if (safeReply.isEmpty) {
-      setState(() => _smsTyping = false);
-      return;
+      // Never strand the 1-on-1 chat on a connectivity error: answer with a
+      // context-aware local fallback that reads the user's latest message.
+      safeReply = _responseService.localFallbackReply(
+        scenario: widget.response,
+        history: history,
+      );
     }
 
     final segments = safeReply

@@ -15,9 +15,26 @@ import 'package:relyapp/utils/platform_utils.dart' as platform;
 /// * and a sequential neural TTS call script in Urdu or English.
 class CallAudioService {
   CallAudioService() {
+    // Make speak() resolve only when the utterance actually finishes, even if
+    // the Answer tap beats the ring-time voice warm-up.
+    unawaited(_tts.awaitSpeakCompletion(true));
     _tts.setErrorHandler((message) {
       debugPrint('CallAudioService: TTS error: $message');
+      _completeTts();
     });
+    // The completion handler is the authoritative "caller finished speaking"
+    // signal. It resolves the per-sentence completer so the screen can start
+    // listening for the user's reply with no polling delay.
+    _tts.setCompletionHandler(_completeTts);
+    _tts.setCancelHandler(_completeTts);
+  }
+
+  void _completeTts() {
+    _ttsSpeaking = false;
+    final completer = _ttsCompletion;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
   }
 
   final AudioPlayer _ringtonePlayer = AudioPlayer(playerId: 'rely-ringtone');
@@ -28,11 +45,6 @@ class CallAudioService {
 
   static const double _ringtoneVolume = 0.7;
   static const double _ambientVolume = 0.34;
-
-  /// Bundled, persona-neutral greeting that plays instantly when the neural
-  /// opening line is not ready yet. It guarantees audible speech with zero
-  /// dead air even on a cold, offline device.
-  static const String _bundledOpeningAsset = 'audio/call_opening.wav';
 
   /// Opening line pre-fetched and pre-buffered the moment the phone starts
   /// ringing, so tapping Answer starts audible speech in well under 150 ms
@@ -57,6 +69,7 @@ class CallAudioService {
   // can restart the current line on the newly selected output device.
   bool _ttsSpeaking = false;
   int _ttsSpeechId = 0;
+  Completer<void>? _ttsCompletion;
 
   /// Synthesizes the caller's opening sentence while the phone is still
   /// ringing (before Answer). Safe to call synchronously from the ring
@@ -70,6 +83,14 @@ class CallAudioService {
     if (_disposed) return Future<void>.value();
 
     final cleaned = lines.where((line) => line.trim().isNotEmpty).toList();
+    final alreadyBuffered =
+        _preBufferFuture != null &&
+        listEquals(_preBufferedLines, cleaned) &&
+        _preBufferedLanguage == language &&
+        _preBufferedGender == voiceGender &&
+        _preBufferedCaller == callerName;
+    if (alreadyBuffered) return _preBufferFuture!;
+
     _preBufferedLines = cleaned;
     _preBufferedLanguage = language;
     _preBufferedGender = voiceGender;
@@ -139,15 +160,13 @@ class CallAudioService {
     unawaited(prepare);
   }
 
-  /// Copies the bundled opening greeting and call ambience into the
-  /// audioplayers file cache during the incoming ringtone. This removes the
-  /// first-play asset copy/decode cost from the Answer tap, leaving the
-  /// bundled greeting ready to speak at 0 ms even if network TTS is slow.
+  /// Copies the looping call ambience into the audioplayers file cache during
+  /// the incoming ringtone, removing the first-play asset copy/decode cost
+  /// from the Answer tap.
   Future<void> _prewarmCallAssets() async {
     if (_disposed) return;
     try {
       await AudioCache.instance.loadAll(const [
-        _bundledOpeningAsset,
         'audio/call_ambient.wav',
       ]);
     } catch (e) {
@@ -311,7 +330,14 @@ class CallAudioService {
     }
 
     await _applyOutputRoute(speaker);
-    await _prepareTts();
+    // Never block the Answer tap on a full voice warm-up: the engine was
+    // already pre-warmed while ringing, so this normally returns instantly.
+    // Cap the wait so a slow device still starts speaking under 100 ms.
+    try {
+      await _prepareTts().timeout(const Duration(milliseconds: 80));
+    } catch (_) {
+      // Speak immediately with whatever voice is ready.
+    }
 
     if (!_inCall || _muted || _lines.isEmpty) return;
 
@@ -364,7 +390,9 @@ class CallAudioService {
     _finished = false;
     _runId++;
     _ttsSpeechId++;
-    _ttsSpeaking = false;
+    // Unblock any sentence still waiting on the completion handler.
+    _completeTts();
+    _ttsCompletion = null;
     _activeNeuralBytes = null;
     _restartingRoute = false;
     _onLineStarted = null;
@@ -476,6 +504,13 @@ class CallAudioService {
     } catch (_) {
       // The neural player may not have started yet.
     }
+    // Re-assert full volume so a route switch never leaves FlutterTts muted
+    // or attenuated on Android after the AudioContext changes.
+    try {
+      await _tts.setVolume(1.0);
+    } catch (_) {
+      // Some desktop engines do not expose a volume control.
+    }
     await _applyTtsAudioCategory(speaker);
   }
 
@@ -511,7 +546,7 @@ class CallAudioService {
       await AudioRoutingService.instance.setSpeaker(_speakerOn);
     }
 
-    // 1) Neural voice or the bundled opening greeting on _neuralPlayer.
+    // 1) Neural voice on _neuralPlayer.
     var neuralPlaying = false;
     var neuralPosition = Duration.zero;
     try {
@@ -534,14 +569,6 @@ class CallAudioService {
         if (bytes != null && bytes.isNotEmpty) {
           await _neuralPlayer.play(
             BytesSource(bytes, mimeType: 'audio/mpeg'),
-            volume: 1.0,
-            ctx: context,
-            position: neuralPosition,
-          );
-        } else {
-          // The bundled greeting plays from an asset source.
-          await _neuralPlayer.play(
-            AssetSource(_bundledOpeningAsset),
             volume: 1.0,
             ctx: context,
             position: neuralPosition,
@@ -950,17 +977,10 @@ class CallAudioService {
         _preBufferedCaller == _callerName;
     if (!matches) return false;
 
-    // Give an almost-finished synthesis a very short grace period, then use the
-    // warmed device voice rather than leaving the line silent.
-    if (_preBufferedAudio == null && _preBufferFuture != null) {
-      try {
-        await _preBufferFuture!.timeout(const Duration(milliseconds: 120));
-      } catch (_) {
-        // Timed out or failed: fall through to the device voice below.
-      }
-    }
     if (!_isRunActive(runId)) return false;
 
+    // Use the neural greeting only if it finished during the ringtone. Never
+    // wait on the network here: the 0 ms path is the pre-warmed device voice.
     final audio = _preBufferedAudio;
     _preBufferedAudio = null; // one-shot: release the buffer once consumed
 
@@ -970,73 +990,20 @@ class CallAudioService {
       if (await _playNeuralAudio(audio)) return true;
     }
 
-    // Instant bundled opening-line fallback: local asset playback starts in
-    // a few milliseconds, before the device voice has to spin up.
-    if (await _playBundledOpening()) return true;
-
-    // Pre-warmed device voice fallback (offline / slow network).
-    try {
-      await _tts
-          .speak(opening, focus: true)
-          .timeout(const Duration(seconds: 35));
-      return true;
-    } catch (e) {
-      debugPrint('CallAudioService: pre-warmed opening failed: $e');
-      return false;
-    }
-  }
-
-  /// Plays the tiny bundled greeting with the already-configured voice
-  /// context. Used as a zero-latency opening fallback while ringing.
-  Future<bool> _playBundledOpening() async {
-    try {
-      await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
-      await _neuralPlayer.setVolume(1.0);
-      // The bundled greeting is an asset, not neural bytes; clear the byte
-      // reference so a Speaker toggle restarts the asset source.
-      _activeNeuralBytes = null;
-      final done = Completer<void>();
-      StreamSubscription<void>? completeSub;
-      StreamSubscription<PlayerState>? stateSub;
-      try {
-        completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
-          if (!done.isCompleted && !_restartingRoute) done.complete();
-        });
-        stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
-          if (state == PlayerState.stopped &&
-              !done.isCompleted &&
-              !_restartingRoute) {
-            done.complete();
-          }
-        });
-        await _neuralPlayer.play(
-          AssetSource(_bundledOpeningAsset),
-          volume: 1.0,
-          ctx: _voiceContext(_speakerOn),
-        );
-        await done.future.timeout(const Duration(seconds: 6));
-        return true;
-      } finally {
-        await completeSub?.cancel();
-        await stateSub?.cancel();
-      }
-    } catch (e) {
-      debugPrint('CallAudioService: bundled opening unavailable: $e');
-      try {
-        await _neuralPlayer.stop();
-      } catch (_) {
-        // Player may already be stopped.
-      }
-      return false;
-    }
+    // Speak the actual opening line immediately with the voice warmed during
+    // ringing, instead of waiting for a network synthesis round-trip.
+    await _speakWithCompletion(opening, const Duration(seconds: 35));
+    return true;
   }
 
   bool _isRunActive(int runId) =>
       runId == _runId && _inCall && !_muted && !_disposed;
 
-  /// Speaks one sentence with the online neural engine first, falling back to
-  /// the best installed device voice only when the network engine is
-  /// unavailable (typically offline).
+  /// Speaks one sentence without ever blocking on the network.
+  ///
+  /// A neural clip is used only when it is already in the in-memory cache; a
+  /// cache miss after 80 ms falls straight through to the pre-warmed device
+  /// voice, so the caller's turn starts immediately even offline.
   Future<void> _speakChunk(
     String rawText, {
     Duration timeout = const Duration(seconds: 35),
@@ -1062,24 +1029,22 @@ class CallAudioService {
               voiceGender: _voiceGender,
               callerName: _callerName,
             )
-            .timeout(const Duration(seconds: 16));
-      } catch (e) {
-        debugPrint('CallAudioService: neural synthesis failed: $e');
+            .timeout(const Duration(milliseconds: 80));
+      } catch (_) {
+        // Not cached yet: speak now with the on-device voice.
       }
 
       if (audio != null && audio.isNotEmpty) {
         markStarted();
         if (await _playNeuralAudio(audio)) return;
+      } else {
+        // Stop firing another network synthesis for every sentence; the
+        // device voice is instant and fully offline.
+        _neuralEnabled = false;
       }
-
-      // If neither online engine produced audio this call, stop retrying on
-      // every sentence and use the enhanced on-device voice for the remainder.
-      _neuralEnabled = false;
     }
 
     markStarted();
-    final speechId = ++_ttsSpeechId;
-    _ttsSpeaking = true;
     try {
       // Subtle per-sentence pitch variation keeps the offline voice from
       // sounding flat while staying inside a natural conversational range.
@@ -1093,10 +1058,41 @@ class CallAudioService {
           // Some desktop engines do not support pitch changes.
         }
       }
-      await _tts.speak(text, focus: true).timeout(timeout);
+      await _speakWithCompletion(text, timeout);
+    } catch (e) {
+      debugPrint('CallAudioService: speech interrupted: $e');
+    }
+  }
+
+  /// Speaks [text] and resolves as soon as the TTS completion handler fires.
+  ///
+  /// The handler is wired in the constructor, so the caller screen can start
+  /// listening for the user's voice the moment the sentence actually ends.
+  Future<void> _speakWithCompletion(String text, Duration timeout) async {
+    final speechId = ++_ttsSpeechId;
+    _ttsSpeaking = true;
+    // Releasing a superseded sentence avoids a stale 35 s wait when Speaker
+    // or Mute restarts the current line.
+    final previous = _ttsCompletion;
+    if (previous != null && !previous.isCompleted) previous.complete();
+    final completer = Completer<void>();
+    _ttsCompletion = completer;
+    try {
+      final speaking = _tts.speak(text, focus: true).then((_) {
+        if (!completer.isCompleted) completer.complete();
+      });
+      await Future.any<void>([
+        completer.future,
+        speaking,
+      ]).timeout(timeout);
+    } on TimeoutException {
+      debugPrint('CallAudioService: TTS completion timed out');
     } catch (e) {
       debugPrint('CallAudioService: speech interrupted: $e');
     } finally {
+      if (identical(_ttsCompletion, completer)) {
+        _ttsCompletion = null;
+      }
       if (speechId == _ttsSpeechId) _ttsSpeaking = false;
     }
   }

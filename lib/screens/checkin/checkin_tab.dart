@@ -18,6 +18,9 @@ class _CheckInTabState extends State<CheckInTab> {
   final CheckInService _checkInService = CheckInService.instance;
   int _selectedSeconds = 300; // Default 5 minutes
   bool _isStarting = false;
+  bool _customSelected = false;
+  int _customHours = 0;
+  int _customMinutes = 5;
 
   static const List<({String label, int seconds})> _presets = [
     (label: '10s Demo', seconds: 10),
@@ -60,6 +63,258 @@ class _CheckInTabState extends State<CheckInTab> {
     } finally {
       if (mounted) setState(() => _isStarting = false);
     }
+  }
+
+  /// Opens the dark custom-duration sheet and feeds the chosen value straight
+  /// into [_selectedSeconds], which [_startTimer] already passes to
+  /// [CheckInService.startTimer]. The alarm/escalation logic is untouched.
+  Future<void> _openCustomDurationSheet() async {
+    var hours = (_selectedSeconds ~/ 3600).clamp(0, 12).toInt();
+    var minutes = ((_selectedSeconds % 3600) ~/ 60).clamp(1, 59).toInt();
+
+    final hourController = FixedExtentScrollController(initialItem: hours);
+    final minuteController = FixedExtentScrollController(
+      initialItem: minutes - 1,
+    );
+
+    try {
+      final selectedSeconds = await showModalBottomSheet<int>(
+        context: context,
+        backgroundColor: const Color(0xFF161616),
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        builder: (sheetContext) {
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
+              final totalSeconds = hours * 3600 + minutes * 60;
+              return SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    22,
+                    18,
+                    22,
+                    MediaQuery.viewInsetsOf(sheetContext).bottom + 22,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(9),
+                            decoration: BoxDecoration(
+                              color: const Color(
+                                0xFFFF1E00,
+                              ).withValues(alpha: 0.14),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.timer_outlined,
+                              color: Color(0xFFFF1E00),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Custom Duration',
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            icon: const Icon(
+                              Icons.close,
+                              color: Colors.white54,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Set how long Rely should wait before escalating.',
+                        style: GoogleFonts.montserrat(
+                          color: Colors.white60,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F0F0F),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              _formatCustomDuration(hours, minutes),
+                              style: GoogleFonts.montserrat(
+                                color: const Color(0xFFFF1E00),
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'HOURS / MINUTES',
+                              style: GoogleFonts.montserrat(
+                                color: Colors.white38,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.1,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        height: 190,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            IgnorePointer(
+                              child: Container(
+                                height: 46,
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(
+                                    0xFFFF1E00,
+                                  ).withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(
+                                      0xFFFF1E00,
+                                    ).withValues(alpha: 0.35),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _buildDurationWheel(
+                                    count: 13,
+                                    controller: hourController,
+                                    label: (index) => '$index hr',
+                                    onChanged: (index) => setSheetState(
+                                      () => hours = index,
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  width: 1,
+                                  height: 120,
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                ),
+                                Expanded(
+                                  child: _buildDurationWheel(
+                                    count: 59,
+                                    controller: minuteController,
+                                    label: (index) => '${index + 1} min',
+                                    onChanged: (index) => setSheetState(
+                                      () => minutes = index + 1,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 52,
+                        child: ElevatedButton(
+                          onPressed: () =>
+                              Navigator.of(sheetContext).pop(totalSeconds),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFFF1E00),
+                            foregroundColor: Colors.white,
+                            shape: const StadiumBorder(),
+                          ),
+                          child: Text(
+                            'Set Duration',
+                            style: GoogleFonts.montserrat(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+
+      if (selectedSeconds == null || !mounted) return;
+      setState(() {
+        _selectedSeconds = selectedSeconds;
+        _customSelected = true;
+        _customHours = (selectedSeconds ~/ 3600).clamp(0, 12).toInt();
+        _customMinutes = ((selectedSeconds % 3600) ~/ 60).clamp(1, 59).toInt();
+      });
+    } finally {
+      hourController.dispose();
+      minuteController.dispose();
+    }
+  }
+
+  Widget _buildDurationWheel({
+    required int count,
+    required FixedExtentScrollController controller,
+    required String Function(int index) label,
+    required ValueChanged<int> onChanged,
+  }) {
+    return ListWheelScrollView.useDelegate(
+      controller: controller,
+      itemExtent: 46,
+      diameterRatio: 1.6,
+      perspective: 0.004,
+      physics: const FixedExtentScrollPhysics(),
+      onSelectedItemChanged: onChanged,
+      childDelegate: ListWheelChildBuilderDelegate(
+        childCount: count,
+        builder: (context, index) {
+          return Center(
+            child: Text(
+              label(index),
+              style: GoogleFonts.montserrat(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  String _formatCustomDuration(int hours, int minutes) {
+    if (hours == 0) return '$minutes min';
+    return '$hours hr $minutes min';
   }
 
   String _formatClock(int seconds) {
@@ -141,31 +396,83 @@ class _CheckInTabState extends State<CheckInTab> {
         Wrap(
           spacing: 10,
           runSpacing: 10,
-          children: _presets.map((preset) {
-            final selected = _selectedSeconds == preset.seconds;
-            return ChoiceChip(
+          children: [
+            ..._presets.map((preset) {
+              final selected =
+                  !_customSelected && _selectedSeconds == preset.seconds;
+              return ChoiceChip(
+                label: Text(
+                  preset.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: GoogleFonts.montserrat(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                selected: selected,
+                selectedColor: const Color(0xFFFF1E00),
+                backgroundColor: const Color(0xFF161616),
+                shape: const StadiumBorder(),
+                side: BorderSide(
+                  color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+                ),
+                onSelected: (_) => setState(() {
+                  _customSelected = false;
+                  _selectedSeconds = preset.seconds;
+                }),
+              );
+            }),
+            ChoiceChip(
+              avatar: _customSelected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 16,
+                    )
+                  : const Icon(
+                      Icons.tune_rounded,
+                      color: Colors.white70,
+                      size: 16,
+                    ),
               label: Text(
-                preset.label,
+                'Custom',
                 maxLines: 1,
                 softWrap: false,
                 style: GoogleFonts.montserrat(
                   color: Colors.white,
                   fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  fontWeight: _customSelected
+                      ? FontWeight.w700
+                      : FontWeight.w500,
                 ),
               ),
-              selected: selected,
+              selected: _customSelected,
               selectedColor: const Color(0xFFFF1E00),
               backgroundColor: const Color(0xFF161616),
               shape: const StadiumBorder(),
               side: BorderSide(
-                color: selected ? const Color(0xFFFF1E00) : Colors.white12,
+                color: _customSelected
+                    ? const Color(0xFFFF1E00)
+                    : Colors.white12,
               ),
-              onSelected: (_) =>
-                  setState(() => _selectedSeconds = preset.seconds),
-            );
-          }).toList(),
+              onSelected: (_) => _openCustomDurationSheet(),
+            ),
+          ],
         ),
+        if (_customSelected) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Custom duration: '
+            '${_formatCustomDuration(_customHours, _customMinutes)}',
+            style: GoogleFonts.montserrat(
+              color: const Color(0xFFFF5940),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         const SizedBox(height: 22),
         _buildSectionLabel('Situation Note', trailing: 'OPTIONAL'),
         const SizedBox(height: 10),
@@ -271,7 +578,7 @@ class _CheckInTabState extends State<CheckInTab> {
     final inGrace = _checkInService.isInGracePeriod;
     final total = inGrace
         ? CheckInService.graceDurationSeconds
-        : _checkInService.totalSeconds.clamp(1, 36000);
+        : _checkInService.totalSeconds.clamp(1, 12 * 3600 + 59 * 60);
     final remaining = inGrace
         ? _checkInService.graceRemainingSeconds
         : _checkInService.remainingSeconds;

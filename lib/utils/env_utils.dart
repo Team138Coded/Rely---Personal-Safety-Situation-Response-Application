@@ -104,8 +104,11 @@ class Env {
       _usable(_builtInSupabaseAnonKey) ??
       _usable(_builtInViteSupabaseAnonKey);
 
+  /// Gemini key is compiled in from `--dart-define-from-file=.env`
+  /// (`const String.fromEnvironment`). The `.env` file is intentionally NOT
+  /// bundled in `pubspec.yaml`, so no secret file ships in the app bundle.
   static String? get geminiApiKey =>
-      optional('GEMINI_API_KEY') ?? _usable(_builtInGeminiApiKey);
+      _usable(_builtInGeminiApiKey.trim()) ?? optional('GEMINI_API_KEY');
 
   /// Demo/test phone number from `.env`, or the compiled `--dart-define`
   /// fallback used by Web deployments. When null/empty, settings provide it.
