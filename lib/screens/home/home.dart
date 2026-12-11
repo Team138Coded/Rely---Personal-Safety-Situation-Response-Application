@@ -44,7 +44,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   CallerVoice _selectedVoice = CallerVoice.auto;
   String _selectedPersona = 'Ammi';
   Duration _selectedDelay = Duration.zero;
-  bool _generatingResponse = false;
   bool _isSigningOut = false;
   StreamSubscription<AuthState>? _authSubscription;
 
@@ -167,36 +166,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String situation, {
     String customText = '',
   }) async {
-    if (_generatingResponse) return;
-    setState(() => _generatingResponse = true);
-    try {
-      final response = await _responseService.generateResponse(
-        situation: situation,
-        customText: customText,
-        format: _selectedFormat,
-        language: _selectedLanguage,
-        voiceGender: _selectedVoice.wire,
-        persona: _selectedPersona,
-      );
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) =>
-              FakeResponseScreen(response: response, delay: _selectedDelay),
+    // Never block the Call/Message/Reminder launch on Gemini. Build the
+    // persona- and language-matched opening instantly, open the screen at
+    // 0 ms, and let the AI upgrade run in the background once it is visible.
+    final instantResponse = FallbackResponses.getFallback(
+      situation: situation,
+      format: _selectedFormat,
+      customText: customText,
+      language: _selectedLanguage,
+      voiceGender: _selectedVoice.wire,
+      persona: _selectedPersona,
+    );
+
+    if (!mounted) return;
+
+    final aiResponseFuture = _responseService.generateResponse(
+      situation: situation,
+      customText: customText,
+      format: _selectedFormat,
+      language: _selectedLanguage,
+      voiceGender: _selectedVoice.wire,
+      persona: _selectedPersona,
+    );
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FakeResponseScreen(
+          response: instantResponse,
+          delay: _selectedDelay,
+          aiResponseFuture: aiResponseFuture,
         ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
-      );
-    } finally {
-      if (mounted) setState(() => _generatingResponse = false);
-    }
+      ),
+    );
   }
 
   Future<void> _openCustomSituation() async {
-    if (_generatingResponse) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => CustomSituationScreen(
@@ -585,44 +589,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                 ),
                 const SizedBox(height: 16),
-                if (_generatingResponse)
-                  const Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 18),
-                      child: CircularProgressIndicator(
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _buildSituationChip(context, 'Meeting'),
+                    _buildSituationChip(context, 'Unwanted conversation'),
+                    _buildSituationChip(context, 'Family gathering'),
+                    _buildSituationChip(context, 'Unwanted visitor'),
+                    ActionChip(
+                      avatar: const Icon(
+                        Icons.edit,
                         color: Color(0xFFFF1E00),
+                        size: 16,
                       ),
+                      label: Text(
+                        'Custom...',
+                        style: GoogleFonts.montserrat(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
+                      ),
+                      backgroundColor: const Color(0xFF242426),
+                      side: const BorderSide(color: Color(0xFFFF1E00)),
+                      shape: const StadiumBorder(),
+                      onPressed: _openCustomSituation,
                     ),
-                  )
-                else
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      _buildSituationChip(context, 'Meeting'),
-                      _buildSituationChip(context, 'Unwanted conversation'),
-                      _buildSituationChip(context, 'Family gathering'),
-                      _buildSituationChip(context, 'Unwanted visitor'),
-                      ActionChip(
-                        avatar: const Icon(
-                          Icons.edit,
-                          color: Color(0xFFFF1E00),
-                          size: 16,
-                        ),
-                        label: Text(
-                          'Custom...',
-                          style: GoogleFonts.montserrat(
-                            color: Colors.white,
-                            fontSize: 13,
-                          ),
-                        ),
-                        backgroundColor: const Color(0xFF242426),
-                        side: const BorderSide(color: Color(0xFFFF1E00)),
-                        shape: const StadiumBorder(),
-                        onPressed: _openCustomSituation,
-                      ),
-                    ],
-                  ),
+                  ],
+                ),
               ],
             ),
           ),

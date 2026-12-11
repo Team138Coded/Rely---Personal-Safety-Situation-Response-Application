@@ -27,12 +27,19 @@ class FakeResponseScreen extends StatefulWidget {
     super.key,
     required this.response,
     this.delay = Duration.zero,
+    this.aiResponseFuture,
   });
 
   final UncertaintyResponse response;
 
   /// Countdown before the fake event appears. Zero shows it immediately.
   final Duration delay;
+
+  /// Background Gemini upgrade created after the screen is already visible.
+  /// The instant fallback above is shown at 0 ms; if this future resolves
+  /// before the scheduled event activates, its richer script replaces it.
+  /// Network failures are ignored and the instant script stays in place.
+  final Future<UncertaintyResponse>? aiResponseFuture;
 
   @override
   State<FakeResponseScreen> createState() => _FakeResponseScreenState();
@@ -86,6 +93,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   String _liveTranscript = '';
   List<String> _replyScript = const [];
   final List<Map<String, String>> _conversation = [];
+  late UncertaintyResponse _response;
   final TextEditingController _smsController = TextEditingController();
   final ScrollController _smsScrollController = ScrollController();
   final List<_SmsEntry> _smsMessages = [];
@@ -110,6 +118,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _response = widget.response;
+    if (widget.aiResponseFuture != null) {
+      unawaited(_applyBackgroundAiResponse());
+    }
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
@@ -118,7 +130,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     // Start the opening-line Gemini/TTS work as soon as a delay is chosen, not
     // at 00:00. The greeting is then already in the neural audio cache and the
     // call starts speaking the instant the timer fires or Answer is tapped.
-    if (widget.response.format == UncertaintyFormat.call) {
+    if (_response.format == UncertaintyFormat.call) {
       unawaited(_prepareScheduledGreeting());
     }
     if (widget.delay > Duration.zero) {
@@ -133,13 +145,31 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     }
   }
 
+  /// Applies the background Gemini script only while the screen is still
+  /// counting down. Once the call/message/reminder has activated, the instant
+  /// script is already in use and must not be swapped mid-event.
+  Future<void> _applyBackgroundAiResponse() async {
+    final future = widget.aiResponseFuture;
+    if (future == null) return;
+    try {
+      final aiResponse = await future;
+      if (!mounted || _eventActivated) return;
+      setState(() => _response = aiResponse);
+      if (aiResponse.format == UncertaintyFormat.call) {
+        unawaited(_prepareScheduledGreeting());
+      }
+    } catch (_) {
+      // Keep the instant, persona/language-matched opening.
+    }
+  }
+
   Future<void> _prepareScheduledGreeting() async {
-    if (widget.response.format != UncertaintyFormat.call) return;
+    if (_response.format != UncertaintyFormat.call) return;
     await _audio.preBufferFirstLine(
-      widget.response.scriptLines,
-      widget.response.language,
-      voiceGender: widget.response.voiceGender,
-      callerName: widget.response.activePersona,
+      _response.scriptLines,
+      _response.language,
+      voiceGender: _response.voiceGender,
+      callerName: _response.activePersona,
     );
   }
 
@@ -183,27 +213,27 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       unawaited(_presentTriggeredEventOverLockScreen());
     }
 
-    if (widget.response.format == UncertaintyFormat.call) {
+    if (_response.format == UncertaintyFormat.call) {
       _pulseController.repeat(reverse: true);
       // Seed the live conversation with the caller's opening script so the
       // first Gemini reply already knows what was said before the user spoke.
       _conversation.addAll(
-        widget.response.scriptLines
+        _response.scriptLines
             .map((line) => line.trim())
             .where((line) => line.isNotEmpty)
             .map((line) => {'role': 'caller', 'text': line}),
       );
       unawaited(_startIncomingCall());
-    } else if (widget.response.format == UncertaintyFormat.message) {
+    } else if (_response.format == UncertaintyFormat.message) {
       if (_smsMessages.isEmpty) {
         _smsMessages.addAll(
-          widget.response.scriptLines.map(
+          _response.scriptLines.map(
             (line) => _SmsEntry(text: line, outgoing: false),
           ),
         );
       }
       final arrival = _smsMessages.isEmpty
-          ? widget.response.headline
+          ? _response.headline
           : _smsMessages.last.text;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _announceIncomingSms(arrival);
@@ -241,7 +271,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       debugPrint('FakeResponseScreen: screen wake unavailable: $e');
     }
 
-    final response = widget.response;
+    final response = _response;
     final body = switch (response.format) {
       UncertaintyFormat.call =>
         response.scriptLines.isNotEmpty
@@ -270,7 +300,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     if (!_lockScreenEngaged) return;
     _lockScreenEngaged = false;
 
-    await FakeEventNotificationService.instance.cancel(widget.response.format);
+    await FakeEventNotificationService.instance.cancel(_response.format);
     try {
       await ScreenWakeService.instance.release();
     } catch (e) {
@@ -361,8 +391,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     _smsController.dispose();
     _smsScrollController.dispose();
 
-    if (widget.response.format == UncertaintyFormat.reminder ||
-        widget.response.format == UncertaintyFormat.call) {
+    if (_response.format == UncertaintyFormat.reminder ||
+        _response.format == UncertaintyFormat.call) {
       unawaited(SystemSoundService.instance.stop());
     }
 
@@ -388,10 +418,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     // tapping Answer plays pre-buffered audio with no dead air.
     unawaited(
       _audio.preBufferFirstLine(
-        widget.response.scriptLines,
-        widget.response.language,
-        voiceGender: widget.response.voiceGender,
-        callerName: widget.response.activePersona,
+        _response.scriptLines,
+        _response.language,
+        voiceGender: _response.voiceGender,
+        callerName: _response.activePersona,
       ),
     );
 
@@ -410,8 +440,8 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
 
         final result = await _callKit.showIncomingCall(
           id: id,
-          callerName: widget.response.callerOrSender,
-          handle: _dialableNumber(widget.response.phoneOrSubtitle),
+          callerName: _response.callerOrSender,
+          handle: _dialableNumber(_response.phoneOrSubtitle),
         );
         _nativeCallShown = result.shown;
 
@@ -504,12 +534,12 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     setState(() => _isConnecting = false);
 
     await _audio.beginCall(
-      lines: widget.response.scriptLines,
-      language: widget.response.language,
+      lines: _response.scriptLines,
+      language: _response.language,
       speaker: _isSpeaker,
       muted: _isMuted,
-      voiceGender: widget.response.voiceGender,
-      callerName: widget.response.activePersona,
+      voiceGender: _response.voiceGender,
+      callerName: _response.activePersona,
       onLineStarted: (index, _) {
         if (!mounted) return;
         setState(() => _activeLine = index);
@@ -523,7 +553,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   String get _speechLocale =>
-      widget.response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
+      _response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
 
   Future<void> _initSpeech() async {
     if (_speechInitialized) return;
@@ -721,7 +751,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     });
 
     final reply = await _responseService.generateConversationReply(
-      scenario: widget.response,
+      scenario: _response,
       userTranscript: text,
       history: List<Map<String, String>>.from(_conversation),
     );
@@ -803,7 +833,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
               style: GoogleFonts.roboto(color: _textPrimary),
               cursorColor: _activePeach,
               decoration: InputDecoration(
-                hintText: widget.response.language == CallScriptLanguage.urdu
+                hintText: _response.language == CallScriptLanguage.urdu
                     ? 'اپنا جواب لکھیں…'
                     : 'Type your reply…',
                 hintStyle: GoogleFonts.roboto(color: _textSecondary),
@@ -975,21 +1005,24 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
           : 'Your turn — speak or type a reply';
     }
     if (_callerFinished) {
-      return '${widget.response.callerOrSender} has finished speaking.';
+      return '${_response.callerOrSender} has finished speaking.';
     }
     if (_isMuted) return 'Muted — caller audio paused';
-    final lines = widget.response.scriptLines;
+    final lines = _response.scriptLines;
     if (_activeLine >= 0 && _activeLine < lines.length) {
       return lines[_activeLine];
     }
     if (_isConnecting) return 'Connecting…';
-    return 'Call audio starting…';
+    // Never leave the user on a dead "Call audio starting…" caption: the
+    // pre-buffered opening is already known, so show it until the first line
+    // is spoken.
+    return lines.isNotEmpty ? lines.first : 'Connected';
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_eventActivated) return _buildDelayWaitUI(context);
-    return switch (widget.response.format) {
+    return switch (_response.format) {
       UncertaintyFormat.call => _buildCallUI(context),
       UncertaintyFormat.message => _buildMessageUI(context),
       UncertaintyFormat.reminder => _buildReminderUI(context),
@@ -997,7 +1030,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildDelayWaitUI(BuildContext context) {
-    final r = widget.response;
+    final r = _response;
     final title = switch (r.format) {
       UncertaintyFormat.call => 'Incoming call scheduled',
       UncertaintyFormat.message => 'Message scheduled',
@@ -1165,7 +1198,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildIncomingBody() {
-    final response = widget.response;
+    final response = _response;
 
     return Column(
       children: [
@@ -1205,7 +1238,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildInCallBody() {
-    final response = widget.response;
+    final response = _response;
 
     return Column(
       children: [
@@ -1926,7 +1959,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   void _showScriptSheet() {
-    final response = widget.response;
+    final response = _response;
 
     showModalBottomSheet<void>(
       context: context,
@@ -2015,7 +2048,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildMessageUI(BuildContext context) {
-    final r = widget.response;
+    final r = _response;
     return Scaffold(
       backgroundColor: const Color(0xFF0A0A0A),
       appBar: AppBar(
@@ -2172,7 +2205,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
                         children: [
                           Expanded(
                             child: Text(
-                              widget.response.callerOrSender,
+                              _response.callerOrSender,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.montserrat(
@@ -2391,7 +2424,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   String get _smsSpeechLocale =>
-      widget.response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
+      _response.language == CallScriptLanguage.urdu ? 'ur-PK' : 'en-US';
 
   /// Requests microphone access and initializes the recognizer for the SMS
   /// composer. Returns whether speech recognition can be used.
@@ -2543,10 +2576,10 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
         .toList();
 
     final reply = await _responseService.generateSmsReply(
-      scenario: widget.response,
+      scenario: _response,
       userMessage: text,
       history: history,
-      contactName: widget.response.activePersona,
+      contactName: _response.activePersona,
     );
 
     if (!mounted) return;
@@ -2555,7 +2588,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
       // Never strand the 1-on-1 chat on a connectivity error: answer with a
       // context-aware local fallback that reads the user's latest message.
       safeReply = _responseService.localFallbackReply(
-        scenario: widget.response,
+        scenario: _response,
         history: history,
       );
     }
@@ -2592,7 +2625,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildReminderUI(BuildContext context) {
-    final r = widget.response;
+    final r = _response;
     final clock = _formatClock(_reminderTime);
 
     if (_reminderSnoozed) {
@@ -2868,7 +2901,7 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
   }
 
   Widget _buildReminderBanner() {
-    final r = widget.response;
+    final r = _response;
     return Material(
       color: const Color(0xFF26262A),
       elevation: 14,

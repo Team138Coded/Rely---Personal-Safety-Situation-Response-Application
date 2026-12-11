@@ -63,7 +63,6 @@ class CallAudioService {
   /// earpiece/loudspeaker route (Android binds the route when the track is
   /// created, not when the AudioContext is changed).
   Uint8List? _activeNeuralBytes;
-  bool _restartingRoute = false;
 
   // Tracks whether the on-device TTS engine is currently speaking so Speaker
   // can restart the current line on the newly selected output device.
@@ -166,9 +165,7 @@ class CallAudioService {
   Future<void> _prewarmCallAssets() async {
     if (_disposed) return;
     try {
-      await AudioCache.instance.loadAll(const [
-        'audio/call_ambient.wav',
-      ]);
+      await AudioCache.instance.loadAll(const ['audio/call_ambient.wav']);
     } catch (e) {
       debugPrint('CallAudioService: asset pre-warm skipped: $e');
     }
@@ -183,7 +180,6 @@ class CallAudioService {
   bool _inCall = false;
   bool _finished = false;
   bool _ttsReady = false;
-  bool _neuralEnabled = true;
   bool _disposed = false;
   int _lineIndex = 0;
   int _runId = 0;
@@ -312,11 +308,6 @@ class CallAudioService {
     _onLineStarted = onLineStarted;
     _onFinished = onFinished;
 
-    // Reuse the voice that was pre-warmed while ringing when the persona
-    // matches; otherwise _prepareTts re-selects for the answered call. The
-    // neural engine is retried on every new call in case the last was offline.
-    _neuralEnabled = true;
-
     // Fully silence the ringtone and hand back its transient audio focus
     // before the voice stream starts. Otherwise Android can keep the call
     // stream muted or route it to the wrong output after Answer.
@@ -329,15 +320,11 @@ class CallAudioService {
       }
     }
 
-    await _applyOutputRoute(speaker);
-    // Never block the Answer tap on a full voice warm-up: the engine was
-    // already pre-warmed while ringing, so this normally returns instantly.
-    // Cap the wait so a slow device still starts speaking under 100 ms.
-    try {
-      await _prepareTts().timeout(const Duration(milliseconds: 80));
-    } catch (_) {
-      // Speak immediately with whatever voice is ready.
-    }
+    // The output route and voice warm-up must never sit between the Answer
+    // tap and the caller's first word. Both were already prepared while the
+    // phone was ringing, so run them in the background and speak immediately.
+    unawaited(_applyOutputRoute(speaker));
+    unawaited(_prepareTts());
 
     if (!_inCall || _muted || _lines.isEmpty) return;
 
@@ -394,7 +381,6 @@ class CallAudioService {
     _completeTts();
     _ttsCompletion = null;
     _activeNeuralBytes = null;
-    _restartingRoute = false;
     _onLineStarted = null;
     _onFinished = null;
 
@@ -560,7 +546,6 @@ class CallAudioService {
     }
 
     if (neuralPlaying) {
-      _restartingRoute = true;
       try {
         await _neuralPlayer.stop();
         await _neuralPlayer.setAudioContext(context);
@@ -576,8 +561,6 @@ class CallAudioService {
         }
       } catch (e) {
         debugPrint('CallAudioService: voice route restart failed: $e');
-      } finally {
-        _restartingRoute = false;
       }
     } else {
       try {
@@ -1013,11 +996,11 @@ class CallAudioService {
   bool _isRunActive(int runId) =>
       runId == _runId && _inCall && !_muted && !_disposed;
 
-  /// Speaks one sentence without ever blocking on the network.
+  /// Speaks one sentence immediately with the pre-warmed on-device voice.
   ///
-  /// A neural clip is used only when it is already in the in-memory cache; a
-  /// cache miss after 80 ms falls straight through to the pre-warmed device
-  /// voice, so the caller's turn starts immediately even offline.
+  /// There is deliberately no network/neural await before speech: the caller
+  /// starts talking the moment their turn begins, even when offline. This is
+  /// what removes the old 6–10s "Call audio starting…" hang.
   Future<void> _speakChunk(
     String rawText, {
     Duration timeout = const Duration(seconds: 35),
@@ -1026,39 +1009,8 @@ class CallAudioService {
     final text = _speechText(rawText);
     if (text.isEmpty) return;
 
-    var started = false;
-    void markStarted() {
-      if (started) return;
-      started = true;
-      onStart?.call();
-    }
+    onStart?.call();
 
-    if (_neuralEnabled && _inCall && !_muted) {
-      Uint8List? audio;
-      try {
-        audio = await NeuralTtsService.instance
-            .synthesize(
-              text: text,
-              language: _language,
-              voiceGender: _voiceGender,
-              callerName: _callerName,
-            )
-            .timeout(const Duration(milliseconds: 80));
-      } catch (_) {
-        // Not cached yet: speak now with the on-device voice.
-      }
-
-      if (audio != null && audio.isNotEmpty) {
-        markStarted();
-        if (await _playNeuralAudio(audio)) return;
-      } else {
-        // Stop firing another network synthesis for every sentence; the
-        // device voice is instant and fully offline.
-        _neuralEnabled = false;
-      }
-    }
-
-    markStarted();
     try {
       // Subtle per-sentence pitch variation keeps the offline voice from
       // sounding flat while staying inside a natural conversational range.
@@ -1095,10 +1047,7 @@ class CallAudioService {
       final speaking = _tts.speak(text, focus: true).then((_) {
         if (!completer.isCompleted) completer.complete();
       });
-      await Future.any<void>([
-        completer.future,
-        speaking,
-      ]).timeout(timeout);
+      await Future.any<void>([completer.future, speaking]).timeout(timeout);
     } on TimeoutException {
       debugPrint('CallAudioService: TTS completion timed out');
     } catch (e) {
@@ -1108,55 +1057,6 @@ class CallAudioService {
         _ttsCompletion = null;
       }
       if (speechId == _ttsSpeechId) _ttsSpeaking = false;
-    }
-  }
-
-  Future<bool> _playNeuralAudio(Uint8List audio) async {
-    if (_disposed || !_inCall || _muted) return true;
-
-    try {
-      await _neuralPlayer.setAudioContext(_voiceContext(_speakerOn));
-      await _neuralPlayer.setVolume(1.0);
-    } catch (_) {
-      // Some platforms only apply the global audio context.
-    }
-
-    final done = Completer<void>();
-    StreamSubscription<void>? completeSub;
-    StreamSubscription<PlayerState>? stateSub;
-    // Remember the bytes so a Speaker toggle can replay this chunk on the
-    // newly selected output device.
-    _activeNeuralBytes = audio;
-    try {
-      completeSub = _neuralPlayer.onPlayerComplete.listen((_) {
-        if (!done.isCompleted && !_restartingRoute) done.complete();
-      });
-      stateSub = _neuralPlayer.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.stopped &&
-            !done.isCompleted &&
-            !_restartingRoute) {
-          done.complete();
-        }
-      });
-
-      await _neuralPlayer.play(
-        BytesSource(audio, mimeType: 'audio/mpeg'),
-        volume: 1.0,
-        ctx: _voiceContext(_speakerOn),
-      );
-      await done.future.timeout(const Duration(seconds: 30));
-      return true;
-    } catch (e) {
-      debugPrint('CallAudioService: neural playback failed: $e');
-      try {
-        await _neuralPlayer.stop();
-      } catch (_) {
-        // Player may already be stopped.
-      }
-      return false;
-    } finally {
-      await completeSub?.cancel();
-      await stateSub?.cancel();
     }
   }
 

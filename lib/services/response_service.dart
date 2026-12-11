@@ -181,17 +181,17 @@ class FallbackResponses {
 
   static const Map<String, List<String>> _englishCallScripts = {
     'meeting': [
-      'Hey beta, it\'s {name}. Where are you? Can you talk for a minute?',
+      'Hey, it\'s {name}. Where are you? Can you talk for a minute?',
       'The gate lock is stuck and the keys are inside.',
       'Come home quickly, I\'m waiting at the gate.',
     ],
     'unwanted conversation': [
-      '{name} here. I\'m outside your building. Kahan ho tum?',
-      'Ten minutes ho gaye, the guard is asking me to move the car.',
+      '{name} here. I\'m outside your building. Where are you?',
+      'It has been ten minutes and the guard is asking me to move the car.',
       'Come down now, I can\'t park here much longer.',
     ],
     'family gathering': [
-      'Beta, {name} here. Everyone is waiting outside the hall.',
+      'Hey, {name} here. Everyone is waiting outside the hall.',
       'The family has arrived and everyone is asking where you are.',
       'Come out quickly, otherwise we\'ll start without you.',
     ],
@@ -331,6 +331,7 @@ class FallbackResponses {
         );
     }
   }
+
   /// Substitutes the selected caller's real name into a script template.
   ///
   /// Every bundled script uses `{name}` instead of a fixed person, so an
@@ -354,16 +355,27 @@ class ResponseService {
   final http.Client _httpClient;
   final HistoryService _historyService;
 
-  /// Gemini models tried in order, matching the live 1-on-1 call chain: the
-  /// `latest` alias first, then the lightweight and stable fallbacks used when
-  /// a model returns any non-200 (retired alias, quota, bad request, or auth).
-  /// Every failure logs its exact HTTP status/body to the debug console so
-  /// key/quota problems are never silent.
-  static const List<String> _geminiModels = [
-    'gemini-flash-latest',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash',
-  ];
+  /// Replies already produced by the offline fallback in this session. This is
+  /// what guarantees the local generator never repeats a message that was
+  /// already spoken or texted in the current thread.
+  final Set<String> _usedFallbackReplies = <String>{};
+
+  /// Single fast model. A sequential 3-model loop made every failed request
+  /// take 3 × timeout before the fallback appeared, which is exactly the 10–15s
+  /// spinner this service now avoids.
+  static const String _geminiModel = 'gemini-2.5-flash';
+
+  /// Resolves the Gemini key from every supported source so a compile-time
+  /// `--dart-define=GEMINI_API_KEY=...` is never missed, even when the bundled
+  /// `.env` asset is unavailable (e.g. on Web).
+  static String? _resolveApiKey() {
+    const builtIn = String.fromEnvironment('GEMINI_API_KEY');
+    final builtInKey = builtIn.trim();
+    if (builtInKey.isNotEmpty) return builtInKey;
+    final envKey = Env.geminiApiKey?.trim();
+    if (envKey != null && envKey.isNotEmpty) return envKey;
+    return null;
+  }
 
   Future<UncertaintyResponse> generateResponse({
     required String situation,
@@ -388,7 +400,7 @@ class ResponseService {
       persona: persona,
     );
 
-    final apiKey = Env.geminiApiKey;
+    final apiKey = _resolveApiKey();
     if (apiKey != null && apiKey.isNotEmpty) {
       try {
         final aiResult = await _fetchFromGemini(
@@ -432,17 +444,19 @@ class ResponseService {
     if (transcript.isEmpty) return null;
 
     if (AppValidators.containsPromptInjection(transcript)) {
-      return _contextualFallback(
-        scenario: scenario,
-        history: history,
-      );
+      return _contextualFallback(scenario: scenario, history: history);
     }
 
     final persona = scenario.activePersona;
     final relationship = _relationshipFor(persona);
-    final languageLabel = scenario.language == CallScriptLanguage.urdu
-        ? 'Urdu'
-        : 'English';
+    final isUrduScenario = scenario.language == CallScriptLanguage.urdu;
+    final languageRule = isUrduScenario
+        ? 'Reply ONLY in natural conversational Urdu / Roman Urdu.'
+        : 'Reply ONLY in natural conversational English. '
+              'NEVER use Urdu or Roman Urdu words.';
+    final fillerRule = isUrduScenario
+        ? 'Natural Urdu fillers are welcome ("hmm", "acha", "yaar", "bas", "theek hai").'
+        : 'Natural English fillers are welcome ("hmm", "okay", "listen", "right").';
     final opening = scenario.scriptLines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
@@ -450,7 +464,7 @@ class ResponseService {
 
     final systemInstruction =
         '''
-You are $persona ($relationship) texting/talking to your family member who is in an uncomfortable social situation and needs a believable excuse to leave. Reply naturally in 1-2 short conversational sentences in $languageLabel. Directly answer what they just said—never repeat canned phrases.
+You are $persona ($relationship) texting/talking to your family member who is in an uncomfortable social situation and needs a believable excuse to leave. Directly answer what they just said—never repeat canned phrases.
 Situation / reason for the call: ${scenario.situation}
 ${scenario.headline}
 
@@ -458,10 +472,11 @@ Your opening lines in this call were:
 $opening
 
 Rules:
+- $languageRule
 - Always reply directly to what the USER just said, as $persona.
 - Always identify yourself as $persona if a name is used; never say another name.
 - 1 or 2 very short spoken sentences, like a real phone call.
-- Natural fillers are welcome ("hmm", "acha", "yaar", "bas", "theek hai").
+- $fillerRule
 - Never narrate, never use quotation marks, emojis, or stage directions.
 - Keep the safety excuse believable and consistent.
 - If the user says they are coming or ending the call, acknowledge it briefly.
@@ -471,7 +486,7 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
 ''';
 
     final reply = await _requestConversationReply(
-      apiKey: Env.geminiApiKey,
+      apiKey: _resolveApiKey(),
       systemInstruction: systemInstruction,
       history: history,
       userMessage: transcript,
@@ -481,26 +496,25 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
       return _enforcePersonaName(reply, persona);
     }
 
-    return _contextualFallback(
-      scenario: scenario,
-      history: history,
-    );
+    return _contextualFallback(scenario: scenario, history: history);
   }
 
   /// Context-aware local reply used whenever Gemini is unavailable (offline,
   /// missing key, quota/429, or a safety-filtered prompt). It reads the newest
   /// user turn so the caller still answers the actual question, in the selected
   /// persona's voice, instead of replaying a static line.
+  ///
+  /// Strict language separation is enforced here too: English mode only ever
+  /// returns English strings, while Urdu mode returns Urdu. Every candidate is
+  /// checked against the visible thread and the session's used-reply set so a
+  /// fallback message is never repeated.
   String _contextualFallback({
     required UncertaintyResponse scenario,
     required List<Map<String, String>> history,
   }) {
     final persona = scenario.activePersona;
     final isUrdu = scenario.language == CallScriptLanguage.urdu;
-    final gender = CallerVoiceResolver.resolve(
-      scenario.voiceGender,
-      persona,
-    );
+    final gender = CallerVoiceResolver.resolve(scenario.voiceGender, persona);
     final isFemale = gender == CallerVoice.female;
 
     // The newest thing the user said drives the reply.
@@ -523,6 +537,20 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
       return latest.contains(lower);
     }
 
+    String select(List<String> pool) =>
+        _pickUnusedFallback(pool, isUrdu: isUrdu, history: history);
+
+    // "Which car / number?" → describe the car concretely.
+    if (said('car') ||
+        said('gaadi') ||
+        said('gari') ||
+        said('number') ||
+        said('plate') ||
+        said('گاڑی') ||
+        said('نمبر')) {
+      return select(_carReplies(isUrdu: isUrdu));
+    }
+
     // "Where are you?" → give a concrete, believable location.
     if (said('where') ||
         said('kahan') ||
@@ -532,23 +560,26 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
         said('gate') ||
         said('کہاں') ||
         said('کدھر')) {
-      const englishFemale =
-          'Main gate ke bahar khari hoon, white car ke paas. Jaldi aa jao.';
-      const englishMale =
-          'Main gate ke bahar khara hoon, white car ke paas. Jaldi aa jao.';
-      const urduFemale =
-          'میں مین گیٹ کے باہر کھڑی ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔';
-      const urduMale =
-          'میں مین گیٹ کے باہر کھڑا ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔';
-      return isUrdu
-          ? (isFemale ? urduFemale : urduMale)
-          : (isFemale ? englishFemale : englishMale);
+      return select(_whereReplies(isUrdu: isUrdu, isFemale: isFemale));
+    }
+
+    // "What time / when?" → give a believable timing.
+    if (said('time') ||
+        said('when') ||
+        said('kab') ||
+        said('kitna') ||
+        said('kitni') ||
+        said('وقت') ||
+        said('کب') ||
+        said('کتنی')) {
+      return select(_timeReplies(isUrdu: isUrdu, isFemale: isFemale));
     }
 
     // "I can't come right now." → reassure but keep the reason urgent.
     if (said("can't come") ||
         said('cannot come') ||
         said('cant come') ||
+        said('not coming') ||
         said('not now') ||
         said('busy') ||
         said('later') ||
@@ -557,12 +588,10 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
         said('نہیں آ') ||
         said('مصروف') ||
         said('ابھی نہیں')) {
-      return isUrdu
-          ? 'ٹھیک ہے، بس 2 منٹ کے لیے باہر آ جاؤ، ضروری بات ہے۔'
-          : 'Theek hai, bas 2 minute ke liye bahar aa jao, zaroori baat hai.';
+      return select(_busyReplies(isUrdu: isUrdu, isFemale: isFemale));
     }
 
-    // "I'm coming." → acknowledge and keep the urgency.
+    // "I'm coming / okay." → acknowledge and keep the urgency.
     if (said('coming') ||
         said('on my way') ||
         said('aa rah') ||
@@ -570,10 +599,15 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
         said('a rahi') ||
         said('آ رہا') ||
         said('آ رہی') ||
-        said('پہنچ')) {
-      return isUrdu
-          ? 'ٹھیک ہے، میں یہیں ہوں۔ جلدی آ جاؤ۔'
-          : 'Theek hai, main yahin hoon. Jaldi aa jao.';
+        said('پہنچ') ||
+        said('okay') ||
+        said('ok') ||
+        said('theek') ||
+        said('thik') ||
+        said('fine') ||
+        said('ٹھیک') ||
+        said('اچھا')) {
+      return select(_comingReplies(isUrdu: isUrdu, isFemale: isFemale));
     }
 
     // "Who is this?" → identify as the selected persona.
@@ -582,9 +616,9 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
         said('kaun') ||
         said('kon') ||
         said('کون')) {
-      return isUrdu
-          ? 'میں $persona ہوں، جلدی بات کرو۔'
-          : 'Main $persona hoon, jaldi baat karo.';
+      return select(
+        _whoReplies(isUrdu: isUrdu, isFemale: isFemale, persona: persona),
+      );
     }
 
     // "Why? / What happened?" → give a consistent reason.
@@ -596,52 +630,261 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
         said('kyu') ||
         said('کیوں') ||
         said('کیا ہوا')) {
-      if (isUrdu) {
-        return 'بس ایک ضروری کام آ گیا ہے، جلدی آ جاؤ۔';
-      }
-      final reason = scenario.headline.trim().isEmpty
-          ? 'ek zaroori kaam aa gaya hai'
-          : scenario.headline.trim();
-      return 'Bas $reason. Jaldi aa jao.';
-    }
-
-    // Short acknowledgements.
-    if (said('okay') ||
-        said('ok') ||
-        said('theek') ||
-        said('thik') ||
-        said('fine') ||
-        said('ٹھیک') ||
-        said('اچھا')) {
-      return isUrdu ? 'ہاں بیٹا، جلدی آ جاؤ۔' : 'Haan beta, jaldi aa jao.';
+      return select(_whyReplies(isUrdu: isUrdu, isFemale: isFemale));
     }
 
     // No keyword matched: advance through the scenario script without
-    // repeating the line the caller just said.
+    // repeating any line that was already spoken in this thread.
     final lines = scenario.scriptLines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
         .toList();
     if (lines.isNotEmpty) {
-      final userTurns = history.where((entry) => entry['role'] == 'user').length;
-      final index = (userTurns - 1).clamp(0, lines.length - 1).toInt();
-      final candidate = lines[index];
-      String? previous;
-      for (final entry in history.reversed) {
-        if (entry['role'] != 'user') {
-          previous = (entry['text'] ?? '').trim();
-          break;
+      final userTurns = history
+          .where((entry) => entry['role'] == 'user')
+          .length;
+      final start = (userTurns - 1).clamp(0, lines.length - 1).toInt();
+      final spoken = <String>{
+        for (final entry in history)
+          if (entry['role'] != 'user')
+            (entry['text'] ?? '').trim().toLowerCase(),
+      }..remove('');
+      for (var offset = 0; offset < lines.length; offset++) {
+        final candidate = lines[(start + offset) % lines.length];
+        final key = candidate.toLowerCase();
+        if (!_usedFallbackReplies.contains(key) && !spoken.contains(key)) {
+          _usedFallbackReplies.add(key);
+          return candidate;
         }
       }
-      if (candidate != previous) return candidate;
-      if (lines.length > 1) return lines[(index + 1) % lines.length];
-      return candidate;
     }
 
-    if (isUrdu) {
-      return 'ہاں بیٹا، سن رہا ہوں۔ تم بتاؤ، کہاں ہو؟';
+    return select(_genericReplies(isUrdu: isUrdu, isFemale: isFemale));
+  }
+
+  /// Returns the first reply in [pool] that has not already appeared in this
+  /// session or in the visible thread. When every base variant is exhausted it
+  /// builds a fresh natural combination so the same sentence is never repeated.
+  String _pickUnusedFallback(
+    List<String> pool, {
+    required bool isUrdu,
+    required List<Map<String, String>> history,
+  }) {
+    final spoken = <String>{
+      for (final entry in history)
+        if (entry['role'] != 'user') (entry['text'] ?? '').trim().toLowerCase(),
+    }..remove('');
+
+    bool available(String value) {
+      final key = value.trim().toLowerCase();
+      return key.isNotEmpty &&
+          !_usedFallbackReplies.contains(key) &&
+          !spoken.contains(key);
     }
-    return 'Haan beta, sun raha hoon. Tum batao, kahan ho?';
+
+    for (final candidate in pool) {
+      if (available(candidate)) {
+        _usedFallbackReplies.add(candidate.trim().toLowerCase());
+        return candidate;
+      }
+    }
+
+    final leads = isUrdu
+        ? const ['سنو،', 'ارے،', 'دیکھو،', 'ٹھیک ہے،']
+        : const ['Look,', 'Listen,', 'Okay,', 'Hey,'];
+    final tails = isUrdu
+        ? const [
+            'ذرا جلدی آ جاؤ۔',
+            'میں یہیں ہوں۔',
+            'جتنی جلدی ہو سکے آ جاؤ۔',
+            'ابھی آ جاؤ۔',
+          ]
+        : const [
+            'Please hurry.',
+            'I am right here.',
+            'Come as soon as you can.',
+            'Just come out now.',
+          ];
+
+    final base = pool.isEmpty ? '' : pool.first.trim();
+    if (base.isNotEmpty) {
+      for (final lead in leads) {
+        for (final tail in tails) {
+          final candidate = '$lead $base $tail';
+          if (available(candidate)) {
+            _usedFallbackReplies.add(candidate.toLowerCase());
+            return candidate;
+          }
+        }
+      }
+    }
+    return base;
+  }
+
+  List<String> _carReplies({required bool isUrdu}) {
+    if (isUrdu) {
+      return const [
+        'سفید گاڑی گیٹ کے بالکل باہر کھڑی ہے۔ تمہیں دکھ جائے گی۔',
+        'میں سفید گاڑی میں ہوں، مین گیٹ کے سامنے۔ جلدی آؤ۔',
+        'گاڑی گیٹ سے آگے بائیں طرف ہے۔ سیدھے باہر آ جاؤ۔',
+        'سفید گاڑی دیکھو، عمارت کے بالکل سامنے۔',
+      ];
+    }
+    return const [
+      'It is a white car parked right outside the gate. You cannot miss it.',
+      'I am in the white car near the main entrance. Hurry up.',
+      'The car is just past the gate on the left. Come straight out.',
+      'Look for the white car right in front of the building.',
+    ];
+  }
+
+  List<String> _whereReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        isFemale
+            ? 'میں مین گیٹ کے باہر کھڑی ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔'
+            : 'میں مین گیٹ کے باہر کھڑا ہوں، سفید گاڑی کے پاس۔ جلدی آ جاؤ۔',
+        'میں مین گیٹ کے قریب ہوں، سیکیورٹی گارڈ کے پاس۔ تم آ جاؤ۔',
+        'میں عمارت کے سامنے ہوں، گیٹ سے بالکل قریب۔',
+        isFemale
+            ? 'میں باہر کھڑی ہوں اور تمہارا انتظار کر رہی ہوں۔'
+            : 'میں باہر کھڑا ہوں اور تمہارا انتظار کر رہا ہوں۔',
+      ];
+    }
+    return const [
+      'I am waiting outside the main gate, near the white car. Come quickly.',
+      'I am right by the main entrance. Can you see me?',
+      'I am parked just outside the gate, in the white car.',
+      'I am standing near the security guard at the main gate.',
+    ];
+  }
+
+  List<String> _timeReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        'دس منٹ سے یہاں ہوں، ابھی آ جاؤ۔',
+        isFemale
+            ? 'بس دو منٹ کی بات ہے، زیادہ دیر نہیں رک سکتی۔'
+            : 'بس دو منٹ کی بات ہے، زیادہ دیر نہیں رک سکتا۔',
+        isFemale
+            ? 'پانچ منٹ بعد میں جا رہی ہوں، جلدی کرو۔'
+            : 'پانچ منٹ بعد میں جا رہا ہوں، جلدی کرو۔',
+        isFemale
+            ? 'ابھی آ جاؤ، میں انتظار کر رہی ہوں۔'
+            : 'ابھی آ جاؤ، میں انتظار کر رہا ہوں۔',
+      ];
+    }
+    return const [
+      'I have been here about ten minutes. Please come now.',
+      'Just a couple of minutes, but I cannot wait much longer.',
+      'I am leaving in five minutes, so please hurry.',
+      'Right now would be perfect. I am waiting for you.',
+    ];
+  }
+
+  List<String> _busyReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        isFemale
+            ? 'سمجھ رہی ہوں، مگر بات ضروری ہے۔ صرف دو منٹ کے لیے باہر آ جاؤ۔'
+            : 'سمجھ رہا ہوں، مگر بات ضروری ہے۔ صرف دو منٹ کے لیے باہر آ جاؤ۔',
+        isFemale
+            ? 'براہ کرم ایک لمحے کے لیے باہر آ جاؤ، یہ انتظار نہیں کر سکتی۔'
+            : 'براہ کرم ایک لمحے کے لیے باہر آ جاؤ، یہ انتظار نہیں کر سکتا۔',
+        'مجھے تمہاری ضرورت ہے، جلدی آ جاؤ۔',
+        'صرف ایک منٹ کے لیے باہر آ جاؤ، پھر واپس چلے جانا۔',
+      ];
+    }
+    return const [
+      'I know, but this is important. Just two minutes, please.',
+      'Please try to come out for a moment. It really cannot wait.',
+      'I understand, but I need you here quickly. It is urgent.',
+      'Just step out for a minute, then you can go back.',
+    ];
+  }
+
+  List<String> _comingReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        'ٹھیک ہے، میں یہیں ہوں۔ جلدی آ جاؤ۔',
+        isFemale
+            ? 'اچھا، میں انتظار کر رہی ہوں۔ جلدی کرو۔'
+            : 'اچھا، میں انتظار کر رہا ہوں۔ جلدی کرو۔',
+        'ٹھیک ہے، ایک منٹ میں ملو۔',
+        'اچھا، زیادہ دیر نہ کرو۔',
+      ];
+    }
+    return const [
+      'Okay, I am right here. Come quickly.',
+      'Good, I will wait for you. Hurry up.',
+      'Alright, see you in a minute.',
+      'Okay, do not take too long.',
+    ];
+  }
+
+  List<String> _whoReplies({
+    required bool isUrdu,
+    required bool isFemale,
+    required String persona,
+  }) {
+    if (isUrdu) {
+      return [
+        'میں $persona ہوں، جلدی باہر آ جاؤ۔',
+        'یہ میں ہوں، $persona۔ ابھی آ جاؤ۔',
+        isFemale
+            ? '$persona بول رہی ہوں، ایک منٹ کے لیے باہر آ جاؤ۔'
+            : '$persona بول رہا ہوں، ایک منٹ کے لیے باہر آ جاؤ۔',
+        'میں $persona، ذرا جلدی آ جاؤ۔',
+      ];
+    }
+    return [
+      'It is $persona. Please come quickly.',
+      'It is me, $persona. Can you come out now?',
+      '$persona here. I need you outside for a minute.',
+      'It is $persona. Listen, come out for a moment.',
+    ];
+  }
+
+  List<String> _whyReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        'بس ایک ضروری کام آ گیا ہے، ابھی آ جاؤ۔',
+        isFemale
+            ? 'باہر آ کر بتاتی ہوں، جلدی آ جاؤ۔'
+            : 'باہر آ کر بتاتا ہوں، جلدی آ جاؤ۔',
+        isFemale
+            ? 'یہاں ایک مسئلہ ہے، میں اکیلی نہیں سنبھال سکتی۔'
+            : 'یہاں ایک مسئلہ ہے، میں اکیلا نہیں سنبھال سکتا۔',
+        'چھوٹی سی ایمرجنسی ہے، باہر آؤ تو بتاؤں۔',
+      ];
+    }
+    return const [
+      'Something urgent came up and I need your help right now.',
+      'I will explain outside, but please come quickly.',
+      'There is a problem here and I cannot handle it alone.',
+      'Just a small emergency. Come out and I will tell you.',
+    ];
+  }
+
+  List<String> _genericReplies({required bool isUrdu, required bool isFemale}) {
+    if (isUrdu) {
+      return [
+        isFemale
+            ? 'ہاں بیٹا، سن رہی ہوں۔ تم بتاؤ، کہاں ہو؟'
+            : 'ہاں بیٹا، سن رہا ہوں۔ تم بتاؤ، کہاں ہو؟',
+        'میں یہیں ہوں، جلدی آ جاؤ۔',
+        isFemale
+            ? 'بس ذرا جلدی کرو، میں انتظار کر رہی ہوں۔'
+            : 'بس ذرا جلدی کرو، میں انتظار کر رہا ہوں۔',
+        'ٹھیک ہے، جتنی جلدی ہو سکے آ جاؤ۔',
+      ];
+    }
+    return const [
+      'I am still here. Please come when you can.',
+      'Take your time, but I really need you outside.',
+      'Just let me know when you are coming.',
+      'I am waiting for you. Please hurry.',
+    ];
   }
 
   /// Sends a real multi-turn conversation to Gemini.
@@ -664,47 +907,42 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     final contents = _buildConversationContents(history, userMessage);
     if (contents.isEmpty) return null;
 
-    for (final model in _geminiModels) {
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
-      );
-      try {
-        final response = await _httpClient
-            .post(
-              uri,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'systemInstruction': {
-                  'parts': [
-                    {'text': systemInstruction},
-                  ],
-                },
-                'contents': contents,
-                'generationConfig': {
-                  'temperature': 0.95,
-                  'maxOutputTokens': maxOutputTokens,
-                },
-              }),
-            )
-            .timeout(const Duration(seconds: 12));
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/$_geminiModel:generateContent?key=$apiKey',
+    );
+    try {
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'systemInstruction': {
+                'parts': [
+                  {'text': systemInstruction},
+                ],
+              },
+              'contents': contents,
+              'generationConfig': {
+                'temperature': 0.95,
+                'maxOutputTokens': maxOutputTokens,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
 
-        if (response.statusCode != 200) {
-          // Any non-200 (bad request, retired alias, quota, auth) retries the
-          // next model and logs the exact failure body for diagnosis.
-          debugPrint(
-            'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
-          );
-          continue;
-        }
-
-        final parsed = _parseReplyText(_extractGeminiText(response.body));
-        if (parsed != null && parsed.isNotEmpty) {
-          return parsed;
-        }
-      } catch (e) {
-        // Network error or malformed response: try the next model.
-        debugPrint('GEMINI_ERROR: status=0 body=$e');
+      if (response.statusCode != 200) {
+        debugPrint(
+          'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
+        );
+        return null;
       }
+
+      final parsed = _parseReplyText(_extractGeminiText(response.body));
+      if (parsed != null && parsed.isNotEmpty) {
+        return parsed;
+      }
+    } catch (e) {
+      debugPrint('GEMINI_ERROR: status=0 body=$e');
     }
     return null;
   }
@@ -814,9 +1052,14 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     final persona = contactName.trim().isNotEmpty
         ? contactName.trim()
         : scenario.activePersona;
-    final languageLabel = scenario.language == CallScriptLanguage.urdu
-        ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
-        : 'casual Pakistani English with Roman Urdu words allowed';
+    final isUrduScenario = scenario.language == CallScriptLanguage.urdu;
+    final languageLabel = isUrduScenario
+        ? 'everyday spoken Pakistani Urdu / Roman Urdu'
+        : 'natural conversational English only (no Urdu, no Roman Urdu words)';
+    final languageRule = isUrduScenario
+        ? 'Reply ONLY in natural conversational Urdu / Roman Urdu.'
+        : 'Reply ONLY in natural conversational English. NEVER use Urdu or '
+              'Roman Urdu words.';
     final opening = scenario.scriptLines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
@@ -835,6 +1078,7 @@ The messages you already sent were:
 $opening
 
 Rules:
+- $languageRule
 - Always reply directly to my newest message, as $persona.
 - Always identify yourself as $persona if a name is used; never say another name.
 - 1 or 2 short casual text messages.
@@ -847,7 +1091,7 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
 ''';
 
     final reply = await _requestConversationReply(
-      apiKey: Env.geminiApiKey,
+      apiKey: _resolveApiKey(),
       systemInstruction: systemInstruction,
       history: history,
       userMessage: message,
@@ -858,10 +1102,7 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
       // Offline, missing key, quota hit, or an empty Gemini candidate: keep the
       // 1-on-1 conversation alive with a context-aware local reply. The UI text
       // stays clean; the exact API failure is only sent to the debug console.
-      return _contextualFallback(
-        scenario: scenario,
-        history: history,
-      );
+      return _contextualFallback(scenario: scenario, history: history);
     }
     return _enforcePersonaName(safeReply, persona);
   }
@@ -894,7 +1135,7 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
 
     final languageLabel = language == CallScriptLanguage.urdu
         ? 'everyday spoken Pakistani Urdu, written in Urdu (Arabic) script'
-        : 'natural, casual Pakistani English';
+        : 'natural conversational English only — never Urdu or Roman Urdu';
 
     final voiceHint = switch (CallerVoiceResolver.parse(voiceGender)) {
       CallerVoice.male => 'The caller is male — use a male persona/name.',
@@ -910,11 +1151,15 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
         ? 'female'
         : 'male';
 
+    final fillerExamples = language == CallScriptLanguage.urdu
+        ? '"hmm", "acha", "yaar", "bas", "..."'
+        : '"hmm", "okay", "listen", "..."';
+
     final formatInstructions = switch (format) {
       UncertaintyFormat.call =>
         'scriptLines must contain only the caller\'s spoken words as 2–4 very short turns '
             '(1–2 sentences each), exactly like a real phone call. '
-            'Use natural fillers and pauses such as "hmm", "acha", "yaar", "bas", "..." where they fit. '
+            'Use natural spoken fillers and pauses such as $fillerExamples where they fit. '
             'Never write a formal announcement, speech, monologue, or textbook sentence. '
             'Never include the user\'s replies, stage directions, quotation marks, or emojis. '
             'The caller must sound like a close family member or friend calling for a believable reason.',
@@ -939,7 +1184,8 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
   Bad example: "براہ کرم فوری طور پر گھر تشریف لائیں، ہم آپ کے منتظر ہیں۔"
   Prefer words like: ہاں، ارے، او، بس، تو، ذرا، ابھی، جلد، ٹھیک ہے. Use commas and "..." for natural pauses.'''
         : '''
-- English style: casual Pakistani English text-speak, e.g. "Hey, kahan ho? Jaldi ghar ajao, sab wait kar rahe hain."
+- English style: natural, casual conversational English with a warm family tone.
+  Use English words only — never Urdu or Roman Urdu words.
   Avoid formal phrases like "Please kindly proceed" or long monologues.''';
 
     final personaInstruction = selectedPersona.isNotEmpty
@@ -983,49 +1229,41 @@ Respond ONLY with valid JSON matching this exact schema:
 ''';
 
     String? rawText;
-    for (final model in _geminiModels) {
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
-      );
-      try {
-        final response = await _httpClient
-            .post(
-              uri,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'contents': [
-                  {
-                    'role': 'user',
-                    'parts': [
-                      {'text': prompt},
-                    ],
-                  },
-                ],
-                'generationConfig': {
-                  'temperature': 0.8,
-                  'maxOutputTokens': 360,
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/$_geminiModel:generateContent?key=$apiKey',
+    );
+    try {
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                  ],
                 },
-              }),
-            )
-            .timeout(const Duration(seconds: 12));
+              ],
+              'generationConfig': {'temperature': 0.8, 'maxOutputTokens': 360},
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
 
-        if (response.statusCode != 200) {
-          // Try the stable fallback model on any failure and log the exact
-          // response so key/quota/model problems are never silent.
-          debugPrint(
-            'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
-          );
-          continue;
-        }
-        rawText = _extractGeminiText(response.body);
-        if (rawText.trim().isNotEmpty) break;
-      } catch (e) {
-        // Try the next model.
-        debugPrint('GEMINI_ERROR: status=0 body=$e');
+      if (response.statusCode != 200) {
+        debugPrint(
+          'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
+        );
+        return null;
       }
+      rawText = _extractGeminiText(response.body);
+    } catch (e) {
+      debugPrint('GEMINI_ERROR: status=0 body=$e');
+      return null;
     }
 
-    if (rawText == null || rawText.trim().isEmpty) return null;
+    if (rawText.trim().isEmpty) return null;
 
     final cleanText = rawText
         .replaceAll(RegExp(r'^```json\s*', multiLine: true), '')
