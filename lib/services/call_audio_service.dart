@@ -659,7 +659,9 @@ class CallAudioService {
       // gender-based pitch offset keeps the caller conversational, not robotic.
       final gender = CallerVoiceResolver.resolve(voiceGender, callerName);
       await _tts.setSpeechRate(kIsWeb ? 0.95 : 0.5);
-      await _tts.setPitch(gender == CallerVoice.female ? 1.06 : 0.97);
+      // A distinctly lower pitch for male callers keeps Android's offline
+      // engine audibly male, while female callers stay slightly brighter.
+      await _tts.setPitch(gender == CallerVoice.female ? 1.05 : 0.80);
       await _tts.setVolume(1.0);
       if (_isIOS) {
         await _tts.setSharedInstance(true);
@@ -722,9 +724,13 @@ class CallAudioService {
     'james',
     'mark',
     'asad',
+    'salman',
     'ravi',
     'arjun',
     'iom',
+    'wavenet-b',
+    'wavenet-d',
+    'neural2-d',
     'en-gb-x-gbb',
   ];
 
@@ -741,6 +747,10 @@ class CallAudioService {
     'uzma',
     'heera',
     'swara',
+    'wavenet-a',
+    'wavenet-c',
+    'neural2-a',
+    'neural2-c',
     'en-gb-x-gba',
   ];
 
@@ -843,6 +853,19 @@ class CallAudioService {
       }
     }
 
+    // Set the locale first: some Android engines reset a previously selected
+    // voice when setLanguage() runs afterwards, which would silently swap the
+    // male caller back to the engine default.
+    try {
+      await _tts.setLanguage(
+        languageReady
+            ? locale
+            : (language == CallScriptLanguage.urdu ? 'en-US' : locale),
+      );
+    } catch (e) {
+      debugPrint('CallAudioService: language fallback issue: $e');
+    }
+
     if (chosen != null) {
       try {
         await _tts.setVoice(<String, String>{
@@ -852,16 +875,6 @@ class CallAudioService {
       } catch (e) {
         debugPrint('CallAudioService: voice selection fallback: $e');
       }
-    }
-
-    try {
-      await _tts.setLanguage(
-        languageReady
-            ? locale
-            : (language == CallScriptLanguage.urdu ? 'en-US' : locale),
-      );
-    } catch (e) {
-      debugPrint('CallAudioService: language fallback issue: $e');
     }
   }
 
@@ -979,19 +992,20 @@ class CallAudioService {
 
     if (!_isRunActive(runId)) return false;
 
-    // Use the neural greeting only if it finished during the ringtone. Never
-    // wait on the network here: the 0 ms path is the pre-warmed device voice.
-    final audio = _preBufferedAudio;
+    // A neural clip may have finished during the ringtone, but the guaranteed
+    // 0 ms path is the FlutterTts engine that was warmed while ringing. Speak
+    // the opening immediately with it: never await NeuralTtsService synthesis
+    // or a network Gemini call before the caller's first words are audible.
+    if (_preBufferedAudio != null && _preBufferedAudio!.isNotEmpty) {
+      debugPrint(
+        'CallAudioService: neural opening ready; using the warmed device voice '
+        'for zero-latency Answer.',
+      );
+    }
     _preBufferedAudio = null; // one-shot: release the buffer once consumed
 
     _onLineStarted?.call(0, _lines.first);
 
-    if (audio != null && audio.isNotEmpty) {
-      if (await _playNeuralAudio(audio)) return true;
-    }
-
-    // Speak the actual opening line immediately with the voice warmed during
-    // ringing, instead of waiting for a network synthesis round-trip.
     await _speakWithCompletion(opening, const Duration(seconds: 35));
     return true;
   }
@@ -1050,7 +1064,7 @@ class CallAudioService {
       // sounding flat while staying inside a natural conversational range.
       if (!kIsWeb) {
         final gender = CallerVoiceResolver.resolve(_voiceGender, _callerName);
-        final base = gender == CallerVoice.female ? 1.06 : 0.97;
+        final base = gender == CallerVoice.female ? 1.05 : 0.80;
         final nudge = ((text.length % 5) - 2) * 0.015; // -0.03 .. +0.03
         try {
           await _tts.setPitch(base + nudge);

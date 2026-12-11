@@ -38,8 +38,8 @@ class NeuralTtsService {
 
   static const String _urduMaleVoice = 'ur-PK-AsadNeural';
   static const String _urduFemaleVoice = 'ur-PK-UzmaNeural';
-  static const String _englishMaleVoice = 'en-US-AndrewNeural';
-  static const String _englishFemaleVoice = 'en-US-AvaNeural';
+  static const String _englishMaleVoice = 'en-US-GuyNeural';
+  static const String _englishFemaleVoice = 'en-US-JennyNeural';
 
   /// Recently synthesised lines stay in memory so a timer-triggered call can
   /// start its pre-warmed greeting without another network round-trip.

@@ -354,13 +354,15 @@ class ResponseService {
   final http.Client _httpClient;
   final HistoryService _historyService;
 
-  /// Gemini models tried in order: the live model first, then the stable
-  /// fallback used when the primary returns 404 (retired alias) or 429
-  /// (quota/rate limit). Every non-200 response logs its exact HTTP status to
-  /// the debug console so key/quota problems are never silent.
+  /// Gemini models tried in order, matching the live 1-on-1 call chain: the
+  /// `latest` alias first, then the lightweight and stable fallbacks used when
+  /// a model returns any non-200 (retired alias, quota, bad request, or auth).
+  /// Every failure logs its exact HTTP status/body to the debug console so
+  /// key/quota problems are never silent.
   static const List<String> _geminiModels = [
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
-    'gemini-2.0-flash',
   ];
 
   Future<UncertaintyResponse> generateResponse({
@@ -437,9 +439,10 @@ class ResponseService {
     }
 
     final persona = scenario.activePersona;
+    final relationship = _relationshipFor(persona);
     final languageLabel = scenario.language == CallScriptLanguage.urdu
-        ? 'everyday spoken Pakistani Urdu in Urdu (Arabic) script'
-        : 'casual Pakistani English (Roman Urdu words are fine)';
+        ? 'Urdu'
+        : 'English';
     final opening = scenario.scriptLines
         .map((line) => line.trim())
         .where((line) => line.isNotEmpty)
@@ -447,11 +450,9 @@ class ResponseService {
 
     final systemInstruction =
         '''
-You are $persona, role-playing a real 1-on-1 phone call for a personal safety app.
-Persona: $persona
+You are $persona ($relationship) texting/talking to your family member who is in an uncomfortable social situation and needs a believable excuse to leave. Reply naturally in 1-2 short conversational sentences in $languageLabel. Directly answer what they just said—never repeat canned phrases.
 Situation / reason for the call: ${scenario.situation}
 ${scenario.headline}
-Language: $languageLabel
 
 Your opening lines in this call were:
 $opening
@@ -655,7 +656,10 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
     required String userMessage,
     required int maxOutputTokens,
   }) async {
-    if (apiKey == null || apiKey.isEmpty) return null;
+    if (apiKey == null || apiKey.isEmpty) {
+      debugPrint('GEMINI_ERROR: status=0 body=missing GEMINI_API_KEY');
+      return null;
+    }
 
     final contents = _buildConversationContents(history, userMessage);
     if (contents.isEmpty) return null;
@@ -684,27 +688,22 @@ Respond ONLY with valid JSON: {"reply": "your spoken reply"}
             )
             .timeout(const Duration(seconds: 12));
 
-        if (response.statusCode == 404 || response.statusCode == 429) {
-          // Retired alias (404) or quota/rate limit (429): fall through to the
-          // next model, and always log the exact status code.
+        if (response.statusCode != 200) {
+          // Any non-200 (bad request, retired alias, quota, auth) retries the
+          // next model and logs the exact failure body for diagnosis.
           debugPrint(
-            'ResponseService: $model replied HTTP ${response.statusCode}; '
-            'trying the next model.',
+            'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
           );
           continue;
         }
-        if (response.statusCode != 200) {
-          debugPrint(
-            'ResponseService: $model replied HTTP ${response.statusCode}.',
-          );
-          break;
-        }
 
         final parsed = _parseReplyText(_extractGeminiText(response.body));
-        if (parsed != null && parsed.isNotEmpty) return parsed;
+        if (parsed != null && parsed.isNotEmpty) {
+          return parsed;
+        }
       } catch (e) {
         // Network error or malformed response: try the next model.
-        debugPrint('ResponseService: $model request failed: $e');
+        debugPrint('GEMINI_ERROR: status=0 body=$e');
       }
     }
     return null;
@@ -857,8 +856,12 @@ Respond ONLY with valid JSON: {"reply": "your SMS reply"}
     final safeReply = (reply ?? '').trim();
     if (safeReply.isEmpty) {
       // Offline, missing key, quota hit, or an empty Gemini candidate: keep the
-      // 1-on-1 conversation alive with a context-aware local reply.
-      return _contextualFallback(scenario: scenario, history: history);
+      // 1-on-1 conversation alive with a context-aware local reply. The UI text
+      // stays clean; the exact API failure is only sent to the debug console.
+      return _contextualFallback(
+        scenario: scenario,
+        history: history,
+      );
     }
     return _enforcePersonaName(safeReply, persona);
   }
@@ -1006,24 +1009,19 @@ Respond ONLY with valid JSON matching this exact schema:
             )
             .timeout(const Duration(seconds: 12));
 
-        if (response.statusCode == 404 || response.statusCode == 429) {
+        if (response.statusCode != 200) {
+          // Try the stable fallback model on any failure and log the exact
+          // response so key/quota/model problems are never silent.
           debugPrint(
-            'ResponseService: $model replied HTTP ${response.statusCode}; '
-            'trying the next model.',
+            'GEMINI_ERROR: status=${response.statusCode} body=${response.body}',
           );
           continue;
-        }
-        if (response.statusCode != 200) {
-          debugPrint(
-            'ResponseService: $model replied HTTP ${response.statusCode}.',
-          );
-          break;
         }
         rawText = _extractGeminiText(response.body);
         if (rawText.trim().isNotEmpty) break;
       } catch (e) {
         // Try the next model.
-        debugPrint('ResponseService: $model request failed: $e');
+        debugPrint('GEMINI_ERROR: status=0 body=$e');
       }
     }
 
@@ -1083,6 +1081,32 @@ Respond ONLY with valid JSON matching this exact schema:
       voiceGender: resolvedGender.wire,
       persona: selectedPersona,
     );
+  }
+
+  /// Human-readable relationship used in the live-reply system instruction.
+  static String _relationshipFor(String persona) {
+    final lower = persona.toLowerCase();
+    if (lower.contains('ammi') ||
+        lower.contains('ammee') ||
+        lower.contains('mama') ||
+        lower.contains('mami')) {
+      return 'mother';
+    }
+    if (lower.contains('abu') ||
+        lower.contains('abbu') ||
+        lower.contains('baba')) {
+      return 'father';
+    }
+    if (lower.contains('bhai') || lower.contains('bhaiya')) return 'brother';
+    if (lower.contains('aapi') ||
+        lower.contains('api') ||
+        lower.contains('baji')) {
+      return 'sister';
+    }
+    if (lower.contains('khala')) return 'aunt';
+    if (lower.contains('nani') || lower.contains('dadi')) return 'grandmother';
+    if (lower.contains('nana') || lower.contains('dada')) return 'grandfather';
+    return 'family member';
   }
 
   static String _cleanScriptLine(String raw) {

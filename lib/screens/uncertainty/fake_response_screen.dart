@@ -602,6 +602,13 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     }
 
     if (!_speechAvailable) {
+      // Speech init is started during the Answer tap. If the caller finishes
+      // speaking before it resolves, wait for it and then automatically start
+      // listening instead of forcing the user to tap "Speak reply".
+      if (!_speechInitialized) {
+        unawaited(_ensureSpeechThenListen());
+        return;
+      }
       setState(() => _awaitingUserTurn = true);
       return;
     }
@@ -614,6 +621,16 @@ class _FakeResponseScreenState extends State<FakeResponseScreen>
     }
 
     unawaited(_startListening());
+  }
+
+  Future<void> _ensureSpeechThenListen() async {
+    await _initSpeech();
+    if (!mounted || _isLeaving || !_callAccepted) return;
+    if (_speechAvailable && !_isMuted) {
+      await _startListening();
+    } else {
+      setState(() => _awaitingUserTurn = true);
+    }
   }
 
   Future<void> _startListening() async {
